@@ -32,15 +32,30 @@ import math
 import os
 import random
 import socket
+import struct
 import sys
 import threading
 import time
 
+# --- SDL Hints (Must be set before pygame.init) ---
+# Allow the click that focuses the window to also be received as an event on macOS
+os.environ['SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH'] = '1'
+# Video driver logic will be handled later in environment init
+
 import pygame
 import pygame.gfxdraw
 import requests
-from PIL import Image, ImageDraw
-from rpi_hardware_pwm import HardwarePWM
+from PIL import Image, ImageDraw, ImageFont
+
+try:
+    from luma.core.device import linux_framebuffer
+except ImportError:
+    linux_framebuffer = None
+
+try:
+    from rpi_hardware_pwm import HardwarePWM
+except ImportError:
+    HardwarePWM = None
 
 PATH = sys.path[0] + '/'
 ICON_PATH = PATH + '/icons/'
@@ -88,6 +103,9 @@ locale.setlocale(locale.LC_ALL, (config['LOCALE']['ISO'], 'UTF-8'))
 
 THREADS = []
 
+device = None
+WEATHERBIT_IO_KEY = config.get('WEATHERBIT_IO_KEY', '')
+
 try:
     # if you do local development you can add a mock server (e.g. from postman.io our your homebrew solution)
     # simple add this variables to your config.json to save api-requests
@@ -101,35 +119,51 @@ try:
         WEATHERBIT_IO_KEY = config['WEATHERBIT_DEV_KEY']
 
     elif config['ENV'] == 'Pi':
-        if config['DISPLAY']['FRAMEBUFFER'] is not False:
-            # using the dashboard on a raspberry with TFT displays might make this necessary
-            os.putenv('SDL_FBDEV', config['DISPLAY']['FRAMEBUFFER'])
-            os.environ["SDL_VIDEODRIVER"] = "fbcon"
-        else:
-            os.environ["DISPLAY"] = ":0"
-
         LOG_PATH = '/mnt/ramdisk/'
         WEATHERBIT_IO_KEY = config['WEATHERBIT_IO_KEY']
+
+        # Initialize luma.core linux_framebuffer device
+        fb_device = config['DISPLAY']['FRAMEBUFFER'] or "/dev/fb1"
+        device = linux_framebuffer(fb_device)
+        logger.info(f"Initialized luma.core linux_framebuffer on {fb_device}")
+
+        # Disable cursor blinking on the console
+        try:
+            os.system('setterm -cursor off > /dev/tty1')
+            if os.path.exists('/sys/class/graphics/fbcon/cursor_blink'):
+                os.system('echo 0 | sudo tee /sys/class/graphics/fbcon/cursor_blink > /dev/null')
+        except Exception as e:
+            logger.warning(f"Could not disable cursor: {e}")
 
     logger.info(f"STARTING IN {config['ENV']} MODE")
 
 
 except Exception as e:
-    logger.warning(e)
-    quit()
-
-
-pygame.display.init()
-pygame.mixer.quit()
-pygame.font.init()
-pygame.mouse.set_visible(config['DISPLAY']['MOUSE'])
-pygame.display.set_caption('WeatherPiTFT')
+    logger.warning(f"Configuration failed: {e}")
+    # Continue to allow running on macOS even if Pi-specific config fails
 
 
 def quit_all():
+    if device:
+        try:
+            device.hide()
+            device.clear()
+        except Exception:
+            pass
+
+    if config['ENV'] == 'Pi':
+        try:
+            os.system('setterm -cursor on > /dev/tty1')
+            if os.path.exists('/sys/class/graphics/fbcon/cursor_blink'):
+                os.system('echo 1 | sudo tee /sys/class/graphics/fbcon/cursor_blink > /dev/null')
+        except Exception:
+            pass
+
     if PWM:
         pwm.stop()
-        os.system(f"echo 1 | sudo tee /sys/class/backlight/soc\:backlight/brightness")
+        backlight_path = "/sys/class/backlight/soc:backlight/brightness"
+        if os.path.exists(backlight_path):
+            os.system(f"echo 1 | sudo tee {backlight_path}")
 
     pygame.display.quit()
     pygame.quit()
@@ -156,6 +190,53 @@ def extract_ip():
     return IP
 
 
+class RawInputHandler(threading.Thread):
+    """Manually reads raw input events from /dev/input devices when pygame's drivers fail."""
+    def __init__(self, device_path):
+        super().__init__(daemon=True)
+        self.device_path = device_path
+        # Linux input_event struct format for 64-bit (arm64): 2 longs, 2 shorts, 1 int
+        self.struct_format = 'llHHI'
+        self.event_size = struct.calcsize(self.struct_format)
+        self.abs_x = 0
+        self.abs_y = 0
+
+    def run(self):
+        if not self.device_path or not os.path.exists(self.device_path):
+            return
+
+        logger.info(f"Starting raw input listener on {self.device_path}")
+        try:
+            with open(self.device_path, 'rb') as f:
+                while True:
+                    data = f.read(self.event_size)
+                    if not data:
+                        break
+
+                    _, _, ev_type, code, value = struct.unpack(self.struct_format, data)
+
+                    # Track Absolute Coordinates (Type 3 = EV_ABS)
+                    if ev_type == 3:
+                        if code == 0: # ABS_X
+                            self.abs_x = value
+                        elif code == 1: # ABS_Y
+                            self.abs_y = value
+
+                    # EV_KEY (1)
+                    if ev_type == 1:
+                        # BTN_LEFT (272) or BTN_TOUCH (330)
+                        if code in [272, 330]:
+                            pos = (self.abs_x, self.abs_y)
+                            if value == 1: # Pressed
+                                logger.info(f"Raw Input: Pressed at {pos}")
+                                pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONDOWN, {'pos': pos, 'button': 1}))
+                            elif value == 0: # Released
+                                logger.info(f"Raw Input: Released at {pos}")
+                                pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONUP, {'pos': pos, 'button': 1}))
+        except Exception as e:
+            logger.error(f"Raw input listener crashed: {e}")
+
+
 PWM = config['DISPLAY']['PWM']
 PWM_CLOCK = config['DISPLAY']['PWM_CLOCK']
 PWM_DIMMED_DUTY = config['DISPLAY']['PWM_DIMMED_DUTY']
@@ -172,17 +253,25 @@ def gpio_to_channel(num):
     }
     return chann.get(num, -1)
 
-if PWM:
+if PWM and HardwarePWM:
     chann = gpio_to_channel(PWM)
+    backlight_path = "/sys/class/backlight/soc:backlight/brightness"
+
     if chann == -1:
         logger.warning(f'PIN {PWM} does not support PWM feature')
         PWM = False
+    elif not os.path.exists(backlight_path):
+        logger.info(f'Backlight control file not found at {backlight_path}. Skipping PWM.')
+        PWM = False
     else:
         logger.info(f'set PWM for brightness control to PIN {PWM}')
-        os.system(f"echo 0 | sudo tee /sys/class/backlight/soc\:backlight/brightness")
+        os.system(f"echo 0 | sudo tee {backlight_path}")
         pwm = HardwarePWM(pwm_channel=chann, hz=int(PWM_CLOCK))
         pwm.start(100)
 else:
+    if PWM and not HardwarePWM:
+        logger.warning('PWM requested but HardwarePWM library not found')
+    PWM = False
     logger.info('no PWM for brightness control configured')
 
 
@@ -190,17 +279,46 @@ else:
 DISPLAY_WIDTH = int(config["DISPLAY"]["WIDTH"])
 DISPLAY_HEIGHT = int(config["DISPLAY"]["HEIGHT"])
 
-# the drawing area to place all text and img on
-SURFACE_WIDTH = 240
-SURFACE_HEIGHT = 320
+# If luma device is present, override DISPLAY_WIDTH/HEIGHT with actual hardware dimensions
+if device:
+    DISPLAY_WIDTH = device.width
+    DISPLAY_HEIGHT = device.height
+    logger.info(f"Overriding DISPLAY_WIDTH/HEIGHT from luma device: {DISPLAY_WIDTH}x{DISPLAY_HEIGHT}")
 
-USE_NATIVE = config['DISPLAY']['USE_NATIVE']
+# the drawing area to place all text and img on
+SURFACE_WIDTH = int(config["DISPLAY"]["WIDTH"])
+SURFACE_HEIGHT = int(config["DISPLAY"]["HEIGHT"])
+
+USE_NATIVE = device
+
+# --- Pygame Initialization Prep ---
+INPUT_DEVICE = None
+if config['ENV'] == 'Pi':
+    # Auto-discover input device for manual capture
+    if os.path.exists('/dev/input'):
+        for dev in sorted(os.listdir('/dev/input')):
+            if dev.startswith('event'):
+                INPUT_DEVICE = f"/dev/input/{dev}"
+                logger.info(f"Input device identified for manual listener: {INPUT_DEVICE}")
+                break
+
+    # Use dummy driver to avoid 'fbcon not available' errors
+    os.environ["SDL_VIDEODRIVER"] = "dummy"
+    if config['DISPLAY'].get('FRAMEBUFFER'):
+        os.environ["SDL_FBDEV"] = config['DISPLAY']['FRAMEBUFFER']
+else:
+    if "SDL_VIDEODRIVER" in os.environ:
+        del os.environ["SDL_VIDEODRIVER"]
+
+# We need a pygame display for info and events
+pygame.display.init()
+pygame.mixer.quit()
+pygame.font.init()
+
 if USE_NATIVE:
-    info = pygame.display.Info()
-    DISPLAY_WIDTH = info.current_w
-    DISPLAY_HEIGHT = info.current_h
     SURFACE_WIDTH = DISPLAY_WIDTH
     SURFACE_HEIGHT = DISPLAY_HEIGHT
+    logger.info(f"Using native pygame resolution: {DISPLAY_WIDTH}x{DISPLAY_HEIGHT}")
 
 SCALE = float(DISPLAY_WIDTH / SURFACE_WIDTH)
 ZOOM = 1
@@ -256,26 +374,23 @@ if not USE_NATIVE:
 FIT_SCREEN = (int((DISPLAY_WIDTH - SURFACE_WIDTH) / 2), int((DISPLAY_HEIGHT - SURFACE_HEIGHT) / 2))
 PORTRAIT_MODE = (SURFACE_HEIGHT > SURFACE_WIDTH)
 
-# the real display surface
-tft_surf = pygame.display.set_mode((DISPLAY_WIDTH, DISPLAY_HEIGHT), pygame.NOFRAME | pygame.FULLSCREEN if config['ENV'] == 'Pi' else 0)
+pygame.mouse.set_visible(config['DISPLAY']['MOUSE'])
+pygame.display.set_caption('WeatherPiTFT')
 
-# the drawing area - everything will be drawn here before scaling and rendering on the display tft_surf
-display_surf = pygame.Surface((SURFACE_WIDTH, SURFACE_HEIGHT))
-# dynamic surface for status bar updates and dynamic values like fps
-dynamic_surf = pygame.Surface((SURFACE_WIDTH, SURFACE_HEIGHT))
-# exclusive surface for the time
-time_surf = pygame.Surface((SURFACE_WIDTH, SURFACE_HEIGHT))
-# exclusive surface for the mouse/touch events
-mouse_surf = pygame.Surface((SURFACE_WIDTH, SURFACE_HEIGHT))
-# surface for the weather data - will only be created once if the data is updated from the api
-weather_surf = pygame.Surface((SURFACE_WIDTH, SURFACE_HEIGHT))
+# Pygame Window (Dummy on Pi, Visible on Mac)
+if config['ENV'] == 'Pi':
+    # In headless mode, we keep it at 1x1 to not interfere with Luma
+    pygame.display.set_mode((1, 1))
+else:
+    pygame.display.set_mode((DISPLAY_WIDTH, DISPLAY_HEIGHT))
+    pygame.display.flip()
 
-clock = pygame.time.Clock()
-
-logger.info(f'display with {DISPLAY_WIDTH}px width and {DISPLAY_HEIGHT}px height is set to {FPS} FPS with AA {AA}')
+    # Force SDL to attempt to grab input focus
+    pygame.event.set_grab(True)
+    pygame.event.set_grab(False)
 
 BACKGROUND = tuple(theme["COLOR"]["BACKGROUND"])
-MAIN_FONT = tuple(theme["COLOR"]["MAIN_FONT"])
+MAIN_FONT_COLOR = tuple(theme["COLOR"]["MAIN_FONT"])
 BLACK = tuple(theme["COLOR"]["BLACK"])
 DARK_GRAY = tuple(theme["COLOR"]["DARK_GRAY"])
 WHITE = tuple(theme["COLOR"]["WHITE"])
@@ -289,6 +404,17 @@ ORANGE = tuple(theme["COLOR"]["ORANGE"])
 VIOLET = tuple(theme["COLOR"]["VIOLET"])
 COLOR_LIST = [BLUE, LIGHT_BLUE, DARK_BLUE]
 
+# PIL Images instead of pygame surfaces
+display_surf = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
+dynamic_surf = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), (0, 0, 0, 0))
+time_surf = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), (0, 0, 0, 0))
+mouse_surf = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), (0, 0, 0, 0))
+weather_surf = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
+
+clock = pygame.time.Clock()
+
+logger.info(f'display with {DISPLAY_WIDTH}px width and {DISPLAY_HEIGHT}px height is set to {FPS} FPS with AA {AA}')
+
 FONT_MEDIUM = theme["FONT"]["MEDIUM"]
 FONT_BOLD = theme["FONT"]["BOLD"]
 FONT_MONO = theme["FONT"]["MONO"]
@@ -299,14 +425,14 @@ SMALL_SIZE = int(theme["FONT"]["SMALL_SIZE"] * ZOOM)
 STD_SIZE = int(theme["FONT"]["STD_SIZE"] * ZOOM)
 BIG_SIZE = int(theme["FONT"]["BIG_SIZE"] * ZOOM)
 
-FONT_SMALL = pygame.font.Font(FONT_PATH + FONT_MEDIUM, SMALL_SIZE)
-FONT_SMALL_BOLD = pygame.font.Font(FONT_PATH + FONT_BOLD, SMALL_SIZE)
-FONT_STD = pygame.font.Font(FONT_PATH + FONT_MEDIUM, STD_SIZE)
-FONT_STD_BOLD = pygame.font.Font(FONT_PATH + FONT_BOLD, STD_SIZE)
-FONT_BIG = pygame.font.Font(FONT_PATH + FONT_MEDIUM, BIG_SIZE)
-FONT_BIG_BOLD = pygame.font.Font(FONT_PATH + FONT_BOLD, BIG_SIZE)
-DATE_FONT = pygame.font.Font(FONT_PATH + FONT_BOLD, DATE_SIZE)
-CLOCK_FONT = pygame.font.Font(FONT_PATH + FONT_MONO, CLOCK_SIZE)
+FONT_SMALL = ImageFont.truetype(FONT_PATH + FONT_MEDIUM, SMALL_SIZE)
+FONT_SMALL_BOLD = ImageFont.truetype(FONT_PATH + FONT_BOLD, SMALL_SIZE)
+FONT_STD = ImageFont.truetype(FONT_PATH + FONT_MEDIUM, STD_SIZE)
+FONT_STD_BOLD = ImageFont.truetype(FONT_PATH + FONT_BOLD, STD_SIZE)
+FONT_BIG = ImageFont.truetype(FONT_PATH + FONT_MEDIUM, BIG_SIZE)
+FONT_BIG_BOLD = ImageFont.truetype(FONT_PATH + FONT_BOLD, BIG_SIZE)
+DATE_FONT = ImageFont.truetype(FONT_PATH + FONT_BOLD, DATE_SIZE)
+CLOCK_FONT = ImageFont.truetype(FONT_PATH + FONT_MONO, CLOCK_SIZE)
 
 WEATHERICON = 'unknown'
 
@@ -342,7 +468,8 @@ class Particles(object):
     def __init__(self):
         self.size = int(25 * ZOOM)
         self.count = 25
-        self.surf = pygame.Surface((self.size, self.size))
+        self.image = Image.new("RGBA", (self.size, self.size), (0, 0, 0, 0))
+        self.draw = ImageDraw.Draw(self.image)
 
     def create_particle_list(self):
 
@@ -359,10 +486,10 @@ class Particles(object):
             particle_list.append([x, y, w, h, speed, color, direct])
         return particle_list
 
-    def move(self, surf, particle_list):
+    def move(self, img, particle_list):
         # Process each snow flake in the list
-        self.surf.fill(BACKGROUND)
-        self.surf.set_colorkey(BACKGROUND)
+        self.image = Image.new("RGBA", (self.size, self.size), (0, 0, 0, 0))
+        self.draw = ImageDraw.Draw(self.image)
 
         if not PRECIPTYPE == config['LOCALE']['PRECIP_STR']:
 
@@ -373,9 +500,9 @@ class Particles(object):
 
                 # Draw the snow flake
                 if PRECIPTYPE == config['LOCALE']['RAIN_STR']:
-                    pygame.draw.rect(self.surf, color, (x, y, w, h), 0)
+                    self.draw.rectangle([x, y, x + w, y + h], fill=color)
                 else:
-                    pygame.draw.rect(self.surf, PRECIPCOLOR, (x, y, 2, 2), 0)
+                    self.draw.rectangle([x, y, x + 2, y + 2], fill=PRECIPCOLOR)
 
                 # Move the snow flake down one pixel
                 particle_list[i][1] += speed if PRECIPTYPE == config['LOCALE']['RAIN_STR'] else 1
@@ -392,14 +519,15 @@ class Particles(object):
                     x = random.randrange(0, self.size)
                     particle_list[i][0] = x
 
-            surf.blit(self.surf, (int(ANIME_AXIS_X * ZOOM), int(ANIME_AXIS_Y * ZOOM)))
+            img.paste(self.image, (int(ANIME_AXIS_X * ZOOM), int(ANIME_AXIS_Y * ZOOM)), self.image)
 
 
 class DrawString:
-    def __init__(self, surf, string: str, font, color, y: int):
+    def __init__(self, draw, string: str, font, color, y: int):
         """
+        :param draw: PIL.ImageDraw object
         :param string: the input string
-        :param font: the fonts object
+        :param font: the PIL.ImageFont object
         :param color: a rgb color tuple
         :param y: the y position where you want to render the text
         """
@@ -407,8 +535,11 @@ class DrawString:
         self.font = font
         self.color = color
         self.y = int(y * ZOOM)
-        self.size = self.font.size(self.string)
-        self.surf = surf
+        self.draw = draw
+
+        # In PIL, we use getbbox or getlength to get text size
+        bbox = self.font.getbbox(self.string)
+        self.size = (bbox[2] - bbox[0], bbox[3] - bbox[1])
 
     def left(self, offset=0):
         """
@@ -445,13 +576,13 @@ class DrawString:
         takes x and y from the functions above and render the fonts
         """
 
-        self.surf.blit(self.font.render(self.string, True, self.color), (x, self.y))
+        self.draw.text((int(x), self.y), self.string, font=self.font, fill=self.color)
 
-        return self.font.size(self.string)
+        return self.size
 
 
 class DrawImage:
-    def __init__(self, surf, image=Image, y=None, size=None, fillcolor=None, angle=None):
+    def __init__(self, img, image=Image, y=None, size=None, fillcolor=None, angle=None):
         """
         :param image: image from the image_factory()
         :param y: the y-position of the image you want to render
@@ -463,7 +594,7 @@ class DrawImage:
         self.img_size = self.image.size
         self.size = int(size * ZOOM)
         self.angle = angle
-        self.surf = surf
+        self.img = img
 
         if angle:
             self.image = self.image.rotate(self.angle, resample=Image.BICUBIC)
@@ -481,21 +612,22 @@ class DrawImage:
 
         self.fillcolor = fillcolor
 
-        self.image = pygame.image.fromstring(self.image.tobytes(), self.image.size, self.image.mode)
-
     @staticmethod
-    def fill(surface, fillcolor: tuple):
-        """converts the color on an mono colored icon"""
-        surface.set_colorkey(BACKGROUND)
-        w, h = surface.get_size()
+    def fill(image, fillcolor: tuple):
+        """converts the color on an mono colored icon using PIL"""
+        if image.mode != 'RGBA':
+            image = image.convert('RGBA')
+
+        data = image.getdata()
+        new_data = []
         r, g, b = fillcolor
-        for x in range(w):
-            for y in range(h):
-                a: int = surface.get_at((x, y))[3]
-                # removes some distortion from scaling/zooming
-                if a > 5:
-                    color = pygame.Color(r, g, b, a)
-                    surface.set_at((x, y), color)
+        for item in data:
+            if item[3] > 5:
+                new_data.append((r, g, b, item[3]))
+            else:
+                new_data.append(item)
+        image.putdata(new_data)
+        return image
 
     def left(self, offset=0):
         """
@@ -525,12 +657,12 @@ class DrawImage:
         x = int(((((SURFACE_WIDTH / parts) / 2) + ((SURFACE_WIDTH / parts) * part)) -
                  (self.img_size[0] / 2)) + (offset * ZOOM))
 
-        self.draw_image(x)
+        return self.draw_image(x)
 
     def draw_middle_position_icon(self):
-        position_x = int((SURFACE_WIDTH - ((SURFACE_WIDTH / 3) / 2) - (self.image.get_rect()[2] / 2)))
+        position_x = int((SURFACE_WIDTH - ((SURFACE_WIDTH / 3) / 2) - (self.img_size[0] / 2)))
 
-        position_y = int((self.y - (self.image.get_rect()[3] / 2)))
+        position_y = int((self.y - (self.img_size[1] / 2)))
 
         self.draw_image(draw_x=position_x, draw_y=position_y)
 
@@ -552,19 +684,16 @@ class DrawImage:
         """
 
         if self.fillcolor:
+            self.image = self.fill(self.image, self.fillcolor)
 
-            surface = self.image
-            self.fill(surface, self.fillcolor)
+        if draw_y is None:
+            draw_y = self.y
 
-            if draw_y:
-                self.surf.blit(surface, (int(draw_x), int(draw_y)))
-            else:
-                self.surf.blit(surface, (int(draw_x), self.y))
+        # Use PIL's paste with alpha mask for correct blending
+        if self.image.mode == 'RGBA':
+            self.img.paste(self.image, (int(draw_x), int(draw_y)), self.image)
         else:
-            if draw_y:
-                self.surf.blit(self.image, (int(draw_x), int(draw_y)))
-            else:
-                self.surf.blit(self.image, (int(draw_x), self.y))
+            self.img.paste(self.image, (int(draw_x), int(draw_y)))
 
 
 MARGIN = 10
@@ -637,6 +766,10 @@ class Update(object):
         THREADS.append(thread)
 
         CONNECTION = pygame.time.get_ticks() + 1500  # 1.5 seconds
+
+        if config.get('ENV') == 'Sim':
+            logger.info("API Updates are DISABLED in Sim mode. Using local JSON data.")
+            return
 
         try:
 
@@ -859,17 +992,17 @@ class Update(object):
 
         global weather_surf, UPDATING
 
-        new_surf = pygame.Surface((SURFACE_WIDTH, SURFACE_HEIGHT))
-        new_surf.fill(BACKGROUND)
+        new_img = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
+        draw = ImageDraw.Draw(new_img)
 
         if GRID_SIZE:
-            draw_grid(new_surf)
+            draw_grid(new_img)
 
-        draw_status(new_surf, 'wifi', RED if CONNECTION_ERROR else GREEN, 2)
-        draw_status(new_surf, 'refresh', RED if REFRESH_ERROR else GREEN, 1)
-        draw_status(new_surf, 'path', RED if PATH_ERROR else GREEN, 0)
+        draw_status(new_img, 'wifi', RED if CONNECTION_ERROR else GREEN, 2)
+        draw_status(new_img, 'refresh', RED if REFRESH_ERROR else GREEN, 1)
+        draw_status(new_img, 'path', RED if PATH_ERROR else GREEN, 0)
 
-        WeatherImage = DrawImage(new_surf, images[WEATHERICON], WEATHERICON_AXIS_Y, size=WEATHERICON_SIZE)
+        WeatherImage = DrawImage(new_img, images[WEATHERICON], WEATHERICON_AXIS_Y, size=WEATHERICON_SIZE)
         if PORTRAIT_MODE:
             WeatherImage.left()
         else:
@@ -878,74 +1011,76 @@ class Update(object):
         if not ANIMATION:
             if PRECIPTYPE == config['LOCALE']['RAIN_STR']:
 
-                DrawImage(new_surf, images['preciprain'], size=25).draw_position(pos=(ANIME_AXIS_X, ANIME_AXIS_Y))
+                DrawImage(new_img, images['preciprain'], size=25).draw_position(pos=(ANIME_AXIS_X, ANIME_AXIS_Y))
 
             elif PRECIPTYPE == config['LOCALE']['SNOW_STR']:
 
-                DrawImage(new_surf, images['precipsnow'], size=25).draw_position(pos=(ANIME_AXIS_X, ANIME_AXIS_Y))
+                DrawImage(new_img, images['precipsnow'], size=25).draw_position(pos=(ANIME_AXIS_X, ANIME_AXIS_Y))
 
-        draw_moon_layer(new_surf, MOONICON_AXIS_Y, int(MOONICON_SIZE * ZOOM))
+        draw_moon_layer(new_img, MOONICON_AXIS_Y, int(MOONICON_SIZE * ZOOM))
 
         # draw all the strings
         TITLE_AXIS_Y_ADJ = TITLE_AXIS_Y + (20 - STD_SIZE) / 2
-        DrawString(new_surf, today_min_max_temp, FONT_STD_BOLD, YELLOW, TITLE_AXIS_Y_ADJ).left()
-        DrawString(new_surf, city_name, FONT_STD_BOLD, MAIN_FONT, TITLE_AXIS_Y_ADJ).right()
+        DrawString(draw, today_min_max_temp, FONT_STD_BOLD, YELLOW, TITLE_AXIS_Y_ADJ).left()
+        DrawString(draw, city_name, FONT_STD_BOLD, MAIN_FONT_COLOR, TITLE_AXIS_Y_ADJ).right()
 
         SUMMARY_AXIS_Y = WEATHERICON_AXIS_Y + WEATHERICON_SIZE
-        DrawString(new_surf, summary_string, FONT_SMALL, GREEN, SUMMARY_AXIS_Y).left()
-        width, height = DrawString(new_surf, temp_out_string, FONT_BIG_BOLD, ORANGE, TEMP_OUT_AXIS_Y).left()
+        DrawString(draw, summary_string, FONT_SMALL, GREEN, SUMMARY_AXIS_Y).left()
+        width, height = DrawString(draw, temp_out_string, FONT_BIG_BOLD, ORANGE, TEMP_OUT_AXIS_Y).left()
         INFO_AXIS_Y = TEMP_OUT_AXIS_Y
         RH_STR_AXIS_X = width + 10
-        width, height = DrawString(new_surf, humidity_string, FONT_STD_BOLD, BLUE, INFO_AXIS_Y).left(RH_STR_AXIS_X)
+        width, height = DrawString(draw, humidity_string, FONT_STD_BOLD, BLUE, INFO_AXIS_Y).left(RH_STR_AXIS_X)
         RH_ICON_AXIS_X = RH_STR_AXIS_X + width
-        DrawImage(new_surf, images['humidity'], INFO_AXIS_Y, size=25).left(RH_ICON_AXIS_X)
+        DrawImage(new_img, images['humidity'], INFO_AXIS_Y, size=25).left(RH_ICON_AXIS_X)
         FL_STR_AXIS_X = RH_STR_AXIS_X
         FL_STR_AXIS_Y = INFO_AXIS_Y + 20
-        DrawString(new_surf, feels_string, FONT_SMALL_BOLD, YELLOW, FL_STR_AXIS_Y).left(FL_STR_AXIS_X)
+        DrawString(draw, feels_string, FONT_SMALL_BOLD, YELLOW, FL_STR_AXIS_Y).left(FL_STR_AXIS_X)
         WIND_STR_AXIS_Y = INFO_AXIS_Y + 40
-        DrawString(new_surf, wind_string, FONT_STD_BOLD, VIOLET, WIND_STR_AXIS_Y).left()
+        DrawString(draw, wind_string, FONT_STD_BOLD, VIOLET, WIND_STR_AXIS_Y).left()
         logger.info(f'INFO_AXIS_Y: {INFO_AXIS_Y}')
 
         PRECIP_AXIS_Y = ANIME_AXIS_Y - 10
 
         if PORTRAIT_MODE:
-            width, height = DrawString(new_surf, precip_string, FONT_BIG, PRECIPCOLOR, PRECIP_AXIS_Y).right(30)
+            width, height = DrawString(draw, precip_string, FONT_BIG, PRECIPCOLOR, PRECIP_AXIS_Y).right(30)
             SUNRISE_AXIS_X = 0
+            SUNSET_AXIS_X = 0
             SUNRISE_AXIS_Y = PRECIP_AXIS_Y + height
         else:
-            width, height = DrawString(new_surf, precip_string, FONT_BIG, PRECIPCOLOR, PRECIP_AXIS_Y).left(30)
+            width, height = DrawString(draw, precip_string, FONT_BIG, PRECIPCOLOR, PRECIP_AXIS_Y).left(30)
             SUNRISE_AXIS_X = SURFACE_WIDTH / 2
+            SUNSET_AXIS_X = SURFACE_WIDTH / 2
             SUNRISE_AXIS_Y = PRECIP_AXIS_Y
 
-        DrawImage(new_surf, images['sunrise'], SUNRISE_AXIS_Y, size=25).right(SUNRISE_AXIS_X)
-        DrawString(new_surf, sunrise, FONT_STD, MAIN_FONT, SUNRISE_AXIS_Y + (30 - STD_SIZE) / 2).right(30 + SUNRISE_AXIS_X)
+        DrawImage(new_img, images['sunrise'], SUNRISE_AXIS_Y, size=25).right(SUNRISE_AXIS_X)
+        DrawString(draw, sunrise, FONT_STD, MAIN_FONT_COLOR, SUNRISE_AXIS_Y + (30 - STD_SIZE) / 2).right(30 + SUNRISE_AXIS_X)
         SUNSET_AXIS_Y = SUNRISE_AXIS_Y + 30
-        DrawImage(new_surf, images['sunset'], SUNSET_AXIS_Y, size=25).right(SUNRISE_AXIS_X)
-        DrawString(new_surf, sunset, FONT_STD, MAIN_FONT, SUNSET_AXIS_Y + (30 - STD_SIZE) / 2).right(30 + SUNRISE_AXIS_X)
+        DrawImage(new_img, images['sunset'], SUNSET_AXIS_Y, size=25).right(SUNSET_AXIS_X)
+        DrawString(draw, sunset, FONT_STD, MAIN_FONT_COLOR, SUNSET_AXIS_Y + (30 - STD_SIZE) / 2).right(30 + SUNSET_AXIS_X)
         # Forecast region
-        DrawString(new_surf, day_1_ts, FONT_SMALL_BOLD, MAIN_FONT, FORECAST_DATE_AXIS_Y).center(FORECAST_SLICES, FORECAST_INDEX1)
-        DrawString(new_surf, day_2_ts, FONT_SMALL_BOLD, MAIN_FONT, FORECAST_DATE_AXIS_Y).center(FORECAST_SLICES, FORECAST_INDEX2)
-        DrawString(new_surf, day_3_ts, FONT_SMALL_BOLD, MAIN_FONT, FORECAST_DATE_AXIS_Y).center(FORECAST_SLICES, FORECAST_INDEX3)
+        DrawString(draw, day_1_ts, FONT_SMALL_BOLD, MAIN_FONT_COLOR, FORECAST_DATE_AXIS_Y).center(FORECAST_SLICES, FORECAST_INDEX1)
+        DrawString(draw, day_2_ts, FONT_SMALL_BOLD, MAIN_FONT_COLOR, FORECAST_DATE_AXIS_Y).center(FORECAST_SLICES, FORECAST_INDEX2)
+        DrawString(draw, day_3_ts, FONT_SMALL_BOLD, MAIN_FONT_COLOR, FORECAST_DATE_AXIS_Y).center(FORECAST_SLICES, FORECAST_INDEX3)
 
-        DrawImage(new_surf, images[FORECASTICON_DAY_1], FORECAST_ICON_AXIS_Y, size=FORECAST_ICON_SIZE).center(FORECAST_SLICES, FORECAST_INDEX1)
-        DrawImage(new_surf, images[FORECASTICON_DAY_2], FORECAST_ICON_AXIS_Y, size=FORECAST_ICON_SIZE).center(FORECAST_SLICES, FORECAST_INDEX2)
-        DrawImage(new_surf, images[FORECASTICON_DAY_3], FORECAST_ICON_AXIS_Y, size=FORECAST_ICON_SIZE).center(FORECAST_SLICES, FORECAST_INDEX3)
+        DrawImage(new_img, images[FORECASTICON_DAY_1], FORECAST_ICON_AXIS_Y, size=FORECAST_ICON_SIZE).center(FORECAST_SLICES, FORECAST_INDEX1)
+        DrawImage(new_img, images[FORECASTICON_DAY_2], FORECAST_ICON_AXIS_Y, size=FORECAST_ICON_SIZE).center(FORECAST_SLICES, FORECAST_INDEX2)
+        DrawImage(new_img, images[FORECASTICON_DAY_3], FORECAST_ICON_AXIS_Y, size=FORECAST_ICON_SIZE).center(FORECAST_SLICES, FORECAST_INDEX3)
 
-        DrawString(new_surf, day_1_min_max_temp, FONT_SMALL_BOLD, ORANGE, FORECAST_TEMP_AXIS_Y).center(FORECAST_SLICES, FORECAST_INDEX1)
-        DrawString(new_surf, day_2_min_max_temp, FONT_SMALL_BOLD, ORANGE, FORECAST_TEMP_AXIS_Y).center(FORECAST_SLICES, FORECAST_INDEX2)
-        DrawString(new_surf, day_3_min_max_temp, FONT_SMALL_BOLD, ORANGE, FORECAST_TEMP_AXIS_Y).center(FORECAST_SLICES, FORECAST_INDEX3)
+        DrawString(draw, day_1_min_max_temp, FONT_SMALL_BOLD, ORANGE, FORECAST_TEMP_AXIS_Y).center(FORECAST_SLICES, FORECAST_INDEX1)
+        DrawString(draw, day_2_min_max_temp, FONT_SMALL_BOLD, ORANGE, FORECAST_TEMP_AXIS_Y).center(FORECAST_SLICES, FORECAST_INDEX2)
+        DrawString(draw, day_3_min_max_temp, FONT_SMALL_BOLD, ORANGE, FORECAST_TEMP_AXIS_Y).center(FORECAST_SLICES, FORECAST_INDEX3)
 
         # Status region
         local_ip = extract_ip()
-        DrawString(new_surf, local_ip, FONT_SMALL_BOLD, MAIN_FONT, STATUS_AXIS_Y).center(1, 0)
+        DrawString(draw, local_ip, FONT_SMALL_BOLD, MAIN_FONT_COLOR, STATUS_AXIS_Y).center(1, 0)
 
         if config["DISPLAY"]["SHOW_API_STATS"]:
-            DrawString(new_surf, str(stats_data['calls_remaining']), FONT_SMALL_BOLD, BLUE, STATUS_AXIS_Y).left()
+            DrawString(draw, str(stats_data['calls_remaining']), FONT_SMALL_BOLD, BLUE, STATUS_AXIS_Y).left()
 
-        #DrawString(new_surf, wind_direction, FONT_SMALL_BOLD, MAIN_FONT, 250).center(3, 2)
-        #DrawString(new_surf, wind_speed_string, FONT_SMALL_BOLD, MAIN_FONT, 300).center(3, 2)
+        #DrawString(draw, wind_direction, FONT_SMALL_BOLD, MAIN_FONT_COLOR, 250).center(3, 2)
+        #DrawString(draw, wind_speed_string, FONT_SMALL_BOLD, MAIN_FONT_COLOR, 300).center(3, 2)
 
-        weather_surf = new_surf
+        weather_surf = new_img
 
         logger.info(f'summary: {summary_string}')
         logger.info(f'temp out: {temp_out_string}')
@@ -963,7 +1098,6 @@ class Update(object):
         THREADS = [t for t in THREADS if t.is_alive()]
         logging.info(f'threads cleaned: {len(THREADS)} left in the queue')
 
-        pygame.time.delay(1500)
         UPDATING = pygame.time.get_ticks() + 1500  # 1.5 seconds
 
         return weather_surf
@@ -991,12 +1125,12 @@ def convert_timestamp(timestamp, param_string):
 
     return timestring
 
-def draw_grid(surf):
+def draw_grid(img):
+    draw = ImageDraw.Draw(img)
     blockSize = GRID_SIZE
     for x in range(0, SURFACE_WIDTH, blockSize):
         for y in range(0, SURFACE_HEIGHT, blockSize):
-            rect = pygame.Rect(x, y, blockSize, blockSize)
-            pygame.draw.rect(surf, WHITE, rect, 1)
+            draw.rectangle([x, y, x + blockSize, y + blockSize], outline=WHITE)
 
 def draw_time_layer():
     timestamp = time.time()
@@ -1007,16 +1141,18 @@ def draw_time_layer():
     logger.debug(f'Day: {date_day_string}')
     logger.debug(f'Time: {date_time_string}')
 
+    draw = ImageDraw.Draw(time_surf)
+
     if PORTRAIT_MODE:
         CLOCK_STR_AXIS_Y = MAIN1_AXIS_Y
-        DrawString(time_surf, date_time_string, CLOCK_FONT, MAIN_FONT, CLOCK_STR_AXIS_Y).right()
+        DrawString(draw, date_time_string, CLOCK_FONT, MAIN_FONT_COLOR, CLOCK_STR_AXIS_Y).right()
         DATE_STR_AXIS_Y = MAIN1_AXIS_Y + MAIN1_HEIGHT - DATE_SIZE
-        DrawString(time_surf, date_day_string, DATE_FONT, MAIN_FONT, DATE_STR_AXIS_Y).right()
+        DrawString(draw, date_day_string, DATE_FONT, MAIN_FONT_COLOR, DATE_STR_AXIS_Y).right()
     else:
         CLOCK_STR_AXIS_Y = MAIN1_AXIS_Y + (MAIN1_HEIGHT - CLOCK_SIZE) / 2
-        DrawString(time_surf, date_time_string, CLOCK_FONT, MAIN_FONT, CLOCK_STR_AXIS_Y).center(1, 0)
+        DrawString(draw, date_time_string, CLOCK_FONT, MAIN_FONT_COLOR, CLOCK_STR_AXIS_Y).center(1, 0)
         DATE_STR_AXIS_Y = TITLE_AXIS_Y + (20 - STD_SIZE) / 2
-        DrawString(time_surf, date_day_string, FONT_STD, MAIN_FONT, DATE_STR_AXIS_Y).center(1, 0)
+        DrawString(draw, date_day_string, FONT_STD, MAIN_FONT_COLOR, DATE_STR_AXIS_Y).center(1, 0)
 
 
 LUNARDAYS = 29.53058770576           # Long Term Average lunar month in days
@@ -1035,7 +1171,7 @@ MOON_PHASE = [
 ]
 
 
-def draw_moon_layer(surf, y, size):
+def draw_moon_layer(img, y, size):
     _size = 1000
     # Porting from @gavin-ridgway 's change
     timestamp = time.time()
@@ -1052,12 +1188,12 @@ def draw_moon_layer(surf, y, size):
             moon_string = MOON_PHASE[p][0]
 
     image = Image.new("RGBA", (_size + 2, _size + 2))
-    draw = ImageDraw.Draw(image)
+    draw_moon = ImageDraw.Draw(image)
 
     radius = int(_size / 2)
 
     # draw full moon
-    draw.ellipse([(1, 1), (_size, _size)], fill=WHITE)
+    draw_moon.ellipse([(1, 1), (_size, _size)], fill=WHITE)
 
     # draw dark side of the moon
     theta = moon_age / (LUNARDAYS / 2) * math.pi
@@ -1075,7 +1211,7 @@ def draw_moon_layer(surf, y, size):
             start = (radius - length, radius + _y)
             end = (radius + x, radius + _y)
 
-        draw.line((start, end), fill=DARK_GRAY)
+        draw_moon.line((start, end), fill=DARK_GRAY)
 
         sum_x += 2 * x
         sum_length += end[0] - start[0]
@@ -1083,9 +1219,9 @@ def draw_moon_layer(surf, y, size):
     logger.debug(f'moon phase age: {moon_age} percentage: {round(100 - (sum_length / sum_x) * 100, 1)}')
 
     image = image.resize((size, size), Image.LANCZOS if AA else Image.BILINEAR)
-    image = pygame.image.fromstring(image.tobytes(), image.size, image.mode)
 
-    MoonString = DrawString(surf, moon_string, FONT_SMALL, MAIN_FONT, y + size)
+    draw = ImageDraw.Draw(img)
+    MoonString = DrawString(draw, moon_string, FONT_SMALL, MAIN_FONT_COLOR, y + size)
     if PORTRAIT_MODE:
         x = centered(size)
         MoonString.center(3,1)
@@ -1093,13 +1229,13 @@ def draw_moon_layer(surf, y, size):
         x = align_right(size)
         MoonString.right()
 
-    surf.blit(image, (int(x), int(y)))
+    img.paste(image, (int(x), int(y)), image)
 
 
-def draw_wind_layer(surf, angle, y):
+def draw_wind_layer(img, angle, y):
     # center the wind direction icon and circle on surface
-    DrawImage(surf, images['circle'], y, size=30, fillcolor=WHITE).draw_middle_position_icon()
-    DrawImage(surf, images['arrow'], y, size=30, fillcolor=RED, angle=-angle).draw_middle_position_icon()
+    DrawImage(img, images['circle'], y, size=30, fillcolor=WHITE).draw_middle_position_icon()
+    DrawImage(img, images['arrow'], y, size=30, fillcolor=RED, angle=-angle).draw_middle_position_icon()
 
     logger.debug(f'wind direction: {angle}')
 
@@ -1123,14 +1259,15 @@ def draw_statusbar():
             READING = None
 
 
-def draw_status(surf, ind, color, part):
+def draw_status(img, ind, color, part):
     parts = int(SURFACE_WIDTH / 20)
     part = parts - part - 1
-    DrawImage(surf, images[ind], STATUS_AXIS_Y, size=15, fillcolor=color).center(parts, part)
+    DrawImage(img, images[ind], STATUS_AXIS_Y, size=15, fillcolor=color).center(parts, part)
 
 
 def draw_fps():
-    DrawString(dynamic_surf, str(int(clock.get_fps())), FONT_SMALL_BOLD, RED, STATUS_AXIS_Y).left(40)
+    draw = ImageDraw.Draw(dynamic_surf)
+    DrawString(draw, str(int(clock.get_fps())), FONT_SMALL_BOLD, RED, STATUS_AXIS_Y).left(40)
 
 
 # ToDo: make this useful for touch events
@@ -1144,30 +1281,22 @@ def draw_event(color=RED):
     DrawImage(mouse_surf, images['circle'], size=size, fillcolor=color).draw_absolut_position(new_pos)
 
 
-def create_scaled_surf(surf, aa=False):
-    if aa:
-        scaled_surf = pygame.transform.smoothscale(surf, (SURFACE_WIDTH, SURFACE_HEIGHT))
-    else:
-        scaled_surf = pygame.transform.scale(surf, (SURFACE_WIDTH, SURFACE_HEIGHT))
-
-    return scaled_surf
-
-
 def loop():
+    if INPUT_DEVICE:
+        raw_input = RawInputHandler(INPUT_DEVICE)
+        raw_input.start()
+
     Update.run()
 
     running = True
 
     while running:
-        tft_surf.fill(BACKGROUND)
-
         # fill the actual main surface and blit the image/weather layer
-        display_surf.fill(BACKGROUND)
-        display_surf.blit(weather_surf, (0, 0))
+        display_surf.paste(BACKGROUND, [0, 0, SURFACE_WIDTH, SURFACE_HEIGHT])
+        display_surf.paste(weather_surf, (0, 0), weather_surf)
 
         # fill the dynamic layer, make it transparent and use draw functions that write to that surface
-        dynamic_surf.fill(BACKGROUND)
-        dynamic_surf.set_colorkey(BACKGROUND)
+        dynamic_surf.paste((0, 0, 0, 0), [0, 0, SURFACE_WIDTH, SURFACE_HEIGHT])
 
         draw_statusbar()
 
@@ -1178,21 +1307,33 @@ def loop():
             my_particles.move(dynamic_surf, my_particles_list)
 
         # finally take the dynamic surface and blit it to the main surface
-        display_surf.blit(dynamic_surf, (0, 0))
+        display_surf.paste(dynamic_surf, (0, 0), dynamic_surf)
 
         # now do the same for the time layer so it did not interfere with the other layers
         # fill the layer and make it transparent as well
-        time_surf.fill(BACKGROUND)
-        time_surf.set_colorkey(BACKGROUND)
+        time_surf.paste((0, 0, 0, 0), [0, 0, SURFACE_WIDTH, SURFACE_HEIGHT])
 
         # draw the time to the main layer
         draw_time_layer()
-        display_surf.blit(time_surf, (0, 0))
+        display_surf.paste(time_surf, (0, 0), time_surf)
 
-        # # draw the mouse events
-        # mouse_surf.fill(BACKGROUND)
-        # mouse_surf.set_colorkey(BACKGROUND)
-        # draw_event(WHITE)
+        # Prepare the final image for the hardware display
+        # We always use a buffer of DISPLAY_WIDTH x DISPLAY_HEIGHT
+        final_img = Image.new("RGB", (DISPLAY_WIDTH, DISPLAY_HEIGHT), BACKGROUND)
+
+        # Paste the content surface onto the final buffer, centered by FIT_SCREEN
+        # convert("RGB") handles the alpha channel blending against the BACKGROUND
+        final_img.paste(display_surf.convert("RGB"), FIT_SCREEN)
+
+        if device:
+            # luma.core strictly requires image size to match device size
+            device.display(final_img)
+        else:
+            # Fallback for macOS: blit the full-size buffer to the pygame window
+            py_image = pygame.image.fromstring(final_img.tobytes(), final_img.size, "RGB")
+            screen = pygame.display.get_surface()
+            screen.blit(py_image, (0, 0))
+            pygame.display.update()
 
         for event in pygame.event.get():
 
@@ -1202,10 +1343,13 @@ def loop():
 
                 quit_all()
 
-            elif event.type == pygame.MOUSEBUTTONDOWN:
+            elif event.type == pygame.ACTIVEEVENT:
+                # Essential for macOS focus state processing
+                pass
 
-                if pygame.MOUSEBUTTONDOWN:
-                    draw_event()
+            elif event.type == pygame.MOUSEBUTTONDOWN:
+                logger.info(f"Pygame received MOUSEBUTTONDOWN: button={event.button}, pos={event.pos}")
+                draw_event()
 
             elif event.type == pygame.KEYDOWN:
 
@@ -1217,16 +1361,8 @@ def loop():
 
                 elif event.key == pygame.K_SPACE:
                     shot_time = convert_timestamp(time.time(), "%Y-%m-%d %H-%M-%S")
-                    pygame.image.save(display_surf, f'screenshot-{shot_time}.png')
+                    display_surf.save(f'screenshot-{shot_time}.png')
                     logger.info(f'Screenshot created at {shot_time}')
-
-        # display_surf.blit(mouse_surf, (0, 0))
-
-        # finally take the main surface and blit it to the tft surface
-        tft_surf.blit(create_scaled_surf(display_surf, aa=AA), FIT_SCREEN)
-
-        # update the display with all surfaces merged into the main one
-        pygame.display.update()
 
         # do it as often as FPS configured (30 FPS recommend for particle simulation, 15 runs fine too, 60 is overkill)
         clock.tick(FPS)
