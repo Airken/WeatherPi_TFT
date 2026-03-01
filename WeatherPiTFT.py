@@ -106,6 +106,13 @@ THREADS = []
 device = None
 WEATHERBIT_IO_KEY = config.get('WEATHERBIT_IO_KEY', '')
 
+# Rendering Optimization State
+weather_dirty = True
+last_time_string = ""
+last_date_string = ""
+last_status_state = (None, None, None) # (CONNECTION, UPDATING, READING)
+final_img = None
+
 try:
     # if you do local development you can add a mock server (e.g. from postman.io our your homebrew solution)
     # simple add this variables to your config.json to save api-requests
@@ -990,7 +997,7 @@ class Update(object):
         wind_speed_string = str(f'{round(wind_speed, 1)} {wind_speed_unit}')
         wind_string = str(f'{wind_speed_string}, {wind_direction}')
 
-        global weather_surf, UPDATING
+        global weather_surf, UPDATING, weather_dirty
 
         new_img = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
         draw = ImageDraw.Draw(new_img)
@@ -1081,6 +1088,7 @@ class Update(object):
         #DrawString(draw, wind_speed_string, FONT_SMALL_BOLD, MAIN_FONT_COLOR, 300).center(3, 2)
 
         weather_surf = new_img
+        weather_dirty = True
 
         logger.info(f'summary: {summary_string}')
         logger.info(f'temp out: {temp_out_string}')
@@ -1133,15 +1141,26 @@ def draw_grid(img):
             draw.rectangle([x, y, x + blockSize, y + blockSize], outline=WHITE)
 
 def draw_time_layer():
+    global last_time_string, last_date_string
+
     timestamp = time.time()
 
     date_day_string = convert_timestamp(timestamp, theme["DATE_FORMAT"]["DATE"])
     date_time_string = convert_timestamp(timestamp, theme["DATE_FORMAT"]["TIME"])
 
+    if date_day_string == last_date_string and date_time_string == last_time_string:
+        return False
+
+    last_date_string = date_day_string
+    last_time_string = date_time_string
+    time_surf_dirty = True
+
     logger.debug(f'Day: {date_day_string}')
     logger.debug(f'Time: {date_time_string}')
 
+    time_surf.paste((0, 0, 0, 0), [0, 0, SURFACE_WIDTH, SURFACE_HEIGHT])
     draw = ImageDraw.Draw(time_surf)
+
 
     if PORTRAIT_MODE:
         CLOCK_STR_AXIS_Y = MAIN1_AXIS_Y
@@ -1149,10 +1168,11 @@ def draw_time_layer():
         DATE_STR_AXIS_Y = MAIN1_AXIS_Y + MAIN1_HEIGHT - DATE_SIZE
         DrawString(draw, date_day_string, DATE_FONT, MAIN_FONT_COLOR, DATE_STR_AXIS_Y).right()
     else:
-        CLOCK_STR_AXIS_Y = MAIN1_AXIS_Y + (MAIN1_HEIGHT - CLOCK_SIZE) / 2
         DrawString(draw, date_time_string, CLOCK_FONT, MAIN_FONT_COLOR, CLOCK_STR_AXIS_Y).center(1, 0)
         DATE_STR_AXIS_Y = TITLE_AXIS_Y + (20 - STD_SIZE) / 2
         DrawString(draw, date_day_string, FONT_STD, MAIN_FONT_COLOR, DATE_STR_AXIS_Y).center(1, 0)
+
+    return True
 
 
 LUNARDAYS = 29.53058770576           # Long Term Average lunar month in days
@@ -1241,7 +1261,18 @@ def draw_wind_layer(img, angle, y):
 
 
 def draw_statusbar():
-    global CONNECTION, READING, UPDATING
+    global CONNECTION, READING, UPDATING, last_status_state
+
+    current_state = (CONNECTION is not None, READING is not None, UPDATING is not None)
+
+    # Only skip redrawing if no animation/FPS and the status states haven't changed
+    if not ANIMATION and not SHOW_FPS and current_state == last_status_state:
+        return False
+
+    last_status_state = current_state
+
+    # Clear the dynamic surface (called here now to handle status bar and potentially particles)
+    dynamic_surf.paste((0, 0, 0, 0), [0, 0, SURFACE_WIDTH, SURFACE_HEIGHT])
 
     if CONNECTION:
         draw_status(dynamic_surf, 'wifi', BLUE, 2)
@@ -1257,6 +1288,9 @@ def draw_statusbar():
         draw_status(dynamic_surf, 'path', BLUE, 0)
         if pygame.time.get_ticks() >= READING:
             READING = None
+
+    return True
+
 
 
 def draw_status(img, ind, color, part):
@@ -1282,6 +1316,8 @@ def draw_event(color=RED):
 
 
 def loop():
+    global weather_dirty, final_img, display_surf
+
     if INPUT_DEVICE:
         raw_input = RawInputHandler(INPUT_DEVICE)
         raw_input.start()
@@ -1290,50 +1326,66 @@ def loop():
 
     running = True
 
+    # Pre-allocate the final image buffer
+    final_img = Image.new("RGB", (DISPLAY_WIDTH, DISPLAY_HEIGHT), BACKGROUND)
+
+    # Target FPS: use configured FPS if animation is enabled, otherwise use a very low FPS to save CPU
+    TARGET_FPS = FPS if ANIMATION else 5
+    logger.info(f"Main loop starting. Target FPS: {TARGET_FPS} (Animation: {ANIMATION})")
+
     while running:
-        # fill the actual main surface and blit the image/weather layer
-        display_surf.paste(BACKGROUND, [0, 0, SURFACE_WIDTH, SURFACE_HEIGHT])
-        display_surf.paste(weather_surf, (0, 0), weather_surf)
+        any_dirty = False
 
-        # fill the dynamic layer, make it transparent and use draw functions that write to that surface
-        dynamic_surf.paste((0, 0, 0, 0), [0, 0, SURFACE_WIDTH, SURFACE_HEIGHT])
+        # 1. Update Weather Layer (if dirty)
+        if weather_dirty:
+            display_surf.paste(BACKGROUND, [0, 0, SURFACE_WIDTH, SURFACE_HEIGHT])
+            display_surf.paste(weather_surf, (0, 0), weather_surf)
+            weather_dirty = False
+            any_dirty = True
 
-        draw_statusbar()
+        # 2. Update Dynamic Layer (Statusbar, Particles, FPS)
+        dynamic_changed = draw_statusbar()
 
         if SHOW_FPS:
             draw_fps()
+            dynamic_changed = True
 
         if ANIMATION:
             my_particles.move(dynamic_surf, my_particles_list)
+            dynamic_changed = True
 
-        # finally take the dynamic surface and blit it to the main surface
-        display_surf.paste(dynamic_surf, (0, 0), dynamic_surf)
+        if dynamic_changed:
+            any_dirty = True
 
-        # now do the same for the time layer so it did not interfere with the other layers
-        # fill the layer and make it transparent as well
-        time_surf.paste((0, 0, 0, 0), [0, 0, SURFACE_WIDTH, SURFACE_HEIGHT])
+        # 3. Update Time Layer
+        time_changed = draw_time_layer()
+        if time_changed:
+            any_dirty = True
 
-        # draw the time to the main layer
-        draw_time_layer()
-        display_surf.paste(time_surf, (0, 0), time_surf)
+        # 4. Recompose if anything changed
+        if any_dirty:
+            # Re-blit sub-layers to display_surf (if needed)
+            # Actually, display_surf is currently used as the base for weather_surf
+            # Let's create a combined buffer to avoid messing with weather_surf/display_surf every time
 
-        # Prepare the final image for the hardware display
-        # We always use a buffer of DISPLAY_WIDTH x DISPLAY_HEIGHT
-        final_img = Image.new("RGB", (DISPLAY_WIDTH, DISPLAY_HEIGHT), BACKGROUND)
+            # Since display_surf already has the background and weather_surf (pasted during weather_dirty update)
+            # we need to overlay dynamic_surf and time_surf onto it for the final output
 
-        # Paste the content surface onto the final buffer, centered by FIT_SCREEN
-        # convert("RGB") handles the alpha channel blending against the BACKGROUND
-        final_img.paste(display_surf.convert("RGB"), FIT_SCREEN)
+            # Optimization: Create a copy or just recompose to final_img
+            # Convert display_surf to RGB for the final paste, but only when needed
+            temp_display = display_surf.copy()
+            temp_display.paste(dynamic_surf, (0, 0), dynamic_surf)
+            temp_display.paste(time_surf, (0, 0), time_surf)
 
-        if device:
-            # luma.core strictly requires image size to match device size
-            device.display(final_img)
-        else:
-            # Fallback for macOS: blit the full-size buffer to the pygame window
-            py_image = pygame.image.fromstring(final_img.tobytes(), final_img.size, "RGB")
-            screen = pygame.display.get_surface()
-            screen.blit(py_image, (0, 0))
-            pygame.display.update()
+            final_img.paste(temp_display.convert("RGB"), FIT_SCREEN)
+
+            if device:
+                device.display(final_img)
+            else:
+                py_image = pygame.image.fromstring(final_img.tobytes(), final_img.size, "RGB")
+                screen = pygame.display.get_surface()
+                screen.blit(py_image, (0, 0))
+                pygame.display.update()
 
         for event in pygame.event.get():
 
@@ -1364,8 +1416,8 @@ def loop():
                     display_surf.save(f'screenshot-{shot_time}.png')
                     logger.info(f'Screenshot created at {shot_time}')
 
-        # do it as often as FPS configured (30 FPS recommend for particle simulation, 15 runs fine too, 60 is overkill)
-        clock.tick(FPS)
+        # do it as often as TARGET_FPS configured
+        clock.tick(TARGET_FPS)
 
     quit_all()
 
