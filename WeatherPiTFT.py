@@ -1429,6 +1429,11 @@ def loop():
                 if swipe_start_pos:
                     dx = event.pos[0] - swipe_start_pos[0]
                     dy = event.pos[1] - swipe_start_pos[1]
+                    dist_sq = dx*dx + dy*dy
+
+                    # Threshold for considering it a "drag" rather than a tap
+                    DRAG_THRESHOLD = 20
+
                     if abs(dx) > SWIPE_THRESHOLD and abs(dx) > abs(dy):
                         if dx > 0: # Swipe Right -> Previous Panel
                             CURRENT_PANEL = (CURRENT_PANEL - 1) % MAX_PANELS
@@ -1437,10 +1442,9 @@ def loop():
 
                         logger.info(f"Panel changed to {CURRENT_PANEL}")
                         Update.create_surface()
-                    elif abs(dx) < 15 and abs(dy) < 15: # It's a click
+                    elif dist_sq < DRAG_THRESHOLD * DRAG_THRESHOLD: # It's a clean tap/click
                         if CURRENT_PANEL == 1:
                             sy = (event.pos[1] - FIT_SCREEN[1])
-                            # Generic click areas for now (placeholder)
                             available_height = SURFACE_HEIGHT - 80
                             btn_h = available_height // 3
                             if 40 * ZOOM < sy < (40 + btn_h) * ZOOM:
