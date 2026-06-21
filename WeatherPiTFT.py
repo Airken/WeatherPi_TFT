@@ -1000,38 +1000,6 @@ class Update(object):
         if not JSON_DATA:
             return
 
-        current_forecast = JSON_DATA['current']['data'][0]
-        daily_forecast = JSON_DATA['daily']['data']
-        stats_data = JSON_DATA['stats']
-
-        city_name = current_forecast['city_name']
-        summary_string = current_forecast['weather']['description']
-        temp_out = str(int(current_forecast['temp']))
-        temp_out_unit = '°C' if METRIC else '°F'
-        temp_out_string = str(temp_out + temp_out_unit)
-        precip = JSON_DATA['daily']['data'][0]['pop']
-        precip_string = str(f'{precip}%')
-
-        humidity = int(current_forecast['rh'])
-        humidity_string = str(f'{humidity}')
-        app_temp = str(int(round(current_forecast['app_temp'])))
-        feels_like = str(app_temp + temp_out_unit)
-        feels_string = str(f'Feels: {feels_like}')
-
-        today = daily_forecast[0]
-        df_forecast = theme["DATE_FORMAT"]["FORECAST_DAY"]
-        df_sun = theme["DATE_FORMAT"]["SUNRISE_SUNSET"]
-
-        sunrise = convert_timestamp(today['sunrise_ts'], df_sun)
-        sunset = convert_timestamp(today['sunset_ts'], df_sun)
-
-        wind_direction = str(current_forecast['wind_cdir'])
-        wind_speed = float(current_forecast['wind_spd'])
-        wind_speed = wind_speed * 3.6 if METRIC else wind_speed
-        wind_speed_unit = 'km/h' if METRIC else 'mph'
-        wind_speed_string = str(f'{round(wind_speed, 1)} {wind_speed_unit}')
-        wind_string = str(f'{wind_speed_string}, {wind_direction}')
-
         global weather_surf, UPDATING, weather_dirty
 
         new_img = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
@@ -1046,70 +1014,105 @@ class Update(object):
 
         if CURRENT_PANEL == 0:
             # --- Panel 0: Main Weather View ---
-            today_min_max_temp = f"{int(today['low_temp'])}{temp_out_unit} | {int(today['high_temp'])}{temp_out_unit}"
+            try:
+                current_forecast = JSON_DATA['current']['data'][0]
+                daily_forecast = JSON_DATA['daily']['data']
 
-            WeatherImage = DrawImage(new_img, images[WEATHERICON], WEATHERICON_AXIS_Y, size=WEATHERICON_SIZE)
-            if PORTRAIT_MODE:
-                WeatherImage.left()
-            else:
-                WeatherImage.center(4, 0)
+                city_name = current_forecast['city_name']
+                summary_string = current_forecast['weather']['description']
+                temp_out = str(int(current_forecast['temp']))
+                temp_out_unit = '°C' if METRIC else '°F'
+                temp_out_string = str(temp_out + temp_out_unit)
+                precip = daily_forecast[0]['pop']
+                precip_string = str(f'{precip}%')
 
-            if not ANIMATION:
-                if PRECIPTYPE == config['LOCALE']['RAIN_STR']:
-                    DrawImage(new_img, images['preciprain'], size=25).draw_position(pos=(ANIME_AXIS_X, ANIME_AXIS_Y))
-                elif PRECIPTYPE == config['LOCALE']['SNOW_STR']:
-                    DrawImage(new_img, images['precipsnow'], size=25).draw_position(pos=(ANIME_AXIS_X, ANIME_AXIS_Y))
+                humidity = int(current_forecast['rh'])
+                humidity_string = str(f'{humidity}')
+                app_temp = str(int(round(current_forecast['app_temp'])))
+                feels_like = str(app_temp + temp_out_unit)
+                feels_string = str(f'Feels: {feels_like}')
 
-            draw_moon_layer(new_img, MOONICON_AXIS_Y, int(MOONICON_SIZE * ZOOM))
+                today = daily_forecast[0]
+                df_forecast = theme["DATE_FORMAT"]["FORECAST_DAY"]
+                df_sun = theme["DATE_FORMAT"]["SUNRISE_SUNSET"]
 
-            TITLE_AXIS_Y_ADJ = TITLE_AXIS_Y + (20 - STD_SIZE) / 2
-            DrawString(draw, today_min_max_temp, FONT_STD_BOLD, YELLOW, TITLE_AXIS_Y_ADJ).left()
-            DrawString(draw, city_name, FONT_STD_BOLD, MAIN_FONT_COLOR, TITLE_AXIS_Y_ADJ).right()
+                sunrise = convert_timestamp(today['sunrise_ts'], df_sun)
+                sunset = convert_timestamp(today['sunset_ts'], df_sun)
 
-            SUMMARY_AXIS_Y = WEATHERICON_AXIS_Y + WEATHERICON_SIZE
-            DrawString(draw, summary_string, FONT_SMALL, GREEN, SUMMARY_AXIS_Y).left()
-            width, height = DrawString(draw, temp_out_string, FONT_BIG_BOLD, ORANGE, TEMP_OUT_AXIS_Y).left()
-            INFO_AXIS_Y = TEMP_OUT_AXIS_Y
-            RH_STR_AXIS_X = width + 10
-            width, height = DrawString(draw, humidity_string, FONT_STD_BOLD, BLUE, INFO_AXIS_Y).left(RH_STR_AXIS_X)
-            RH_ICON_AXIS_X = RH_STR_AXIS_X + width
-            DrawImage(new_img, images['humidity'], INFO_AXIS_Y, size=25).left(RH_ICON_AXIS_X)
-            FL_STR_AXIS_X = RH_STR_AXIS_X
-            FL_STR_AXIS_Y = INFO_AXIS_Y + 20
-            DrawString(draw, feels_string, FONT_SMALL_BOLD, YELLOW, FL_STR_AXIS_Y).left(FL_STR_AXIS_X)
-            WIND_STR_AXIS_Y = INFO_AXIS_Y + 40
-            DrawString(draw, wind_string, FONT_STD_BOLD, VIOLET, WIND_STR_AXIS_Y).left()
+                wind_direction = str(current_forecast['wind_cdir'])
+                wind_speed = float(current_forecast['wind_spd'])
+                wind_speed = wind_speed * 3.6 if METRIC else wind_speed
+                wind_speed_unit = 'km/h' if METRIC else 'mph'
+                wind_speed_string = str(f'{round(wind_speed, 1)} {wind_speed_unit}')
+                wind_string = str(f'{wind_speed_string}, {wind_direction}')
 
-            PRECIP_AXIS_Y = ANIME_AXIS_Y - 10
+                today_min_max_temp = f"{int(today['low_temp'])}{temp_out_unit} | {int(today['high_temp'])}{temp_out_unit}"
 
-            if PORTRAIT_MODE:
-                width, height = DrawString(draw, precip_string, FONT_BIG, PRECIPCOLOR, PRECIP_AXIS_Y).right(30)
-                SUNRISE_AXIS_X = 0
-                SUNSET_AXIS_X = 0
-                SUNRISE_AXIS_Y = PRECIP_AXIS_Y + height
-            else:
-                width, height = DrawString(draw, precip_string, FONT_BIG, PRECIPCOLOR, PRECIP_AXIS_Y).left(30)
-                SUNRISE_AXIS_X = SURFACE_WIDTH / 2
-                SUNSET_AXIS_X = SURFACE_WIDTH / 2
-                SUNRISE_AXIS_Y = PRECIP_AXIS_Y
+                WeatherImage = DrawImage(new_img, images[WEATHERICON], WEATHERICON_AXIS_Y, size=WEATHERICON_SIZE)
+                if PORTRAIT_MODE:
+                    WeatherImage.left()
+                else:
+                    WeatherImage.center(4, 0)
 
-            DrawImage(new_img, images['sunrise'], SUNRISE_AXIS_Y, size=25).right(SUNRISE_AXIS_X)
-            DrawString(draw, sunrise, FONT_STD, MAIN_FONT_COLOR, SUNRISE_AXIS_Y + (30 - STD_SIZE) / 2).right(30 + SUNRISE_AXIS_X)
-            SUNSET_AXIS_Y = SUNRISE_AXIS_Y + 30
-            DrawImage(new_img, images['sunset'], SUNSET_AXIS_Y, size=25).right(SUNSET_AXIS_X)
-            DrawString(draw, sunset, FONT_STD, MAIN_FONT_COLOR, SUNSET_AXIS_Y + (30 - STD_SIZE) / 2).right(30 + SUNSET_AXIS_X)
+                if not ANIMATION:
+                    if PRECIPTYPE == config['LOCALE']['RAIN_STR']:
+                        DrawImage(new_img, images['preciprain'], size=25).draw_position(pos=(ANIME_AXIS_X, ANIME_AXIS_Y))
+                    elif PRECIPTYPE == config['LOCALE']['SNOW_STR']:
+                        DrawImage(new_img, images['precipsnow'], size=25).draw_position(pos=(ANIME_AXIS_X, ANIME_AXIS_Y))
 
-            # 3-Day Forecast Loop
-            for i in range(3):
-                day_data = daily_forecast[i+1]
-                ts = convert_timestamp(time.mktime(time.strptime(day_data['datetime'], '%Y-%m-%d')), df_forecast)
-                min_max = f"{int(day_data['low_temp'])} | {int(day_data['high_temp'])}"
-                icon = day_data['weather']['icon']
-                index = [FORECAST_INDEX1, FORECAST_INDEX2, FORECAST_INDEX3][i]
+                draw_moon_layer(new_img, MOONICON_AXIS_Y, int(MOONICON_SIZE * ZOOM))
 
-                DrawString(draw, ts, FONT_SMALL_BOLD, MAIN_FONT_COLOR, FORECAST_DATE_AXIS_Y).center(FORECAST_SLICES, index)
-                DrawImage(new_img, images.get(icon, images['unknown']), FORECAST_ICON_AXIS_Y, size=FORECAST_ICON_SIZE).center(FORECAST_SLICES, index)
-                DrawString(draw, min_max, FONT_SMALL_BOLD, ORANGE, FORECAST_TEMP_AXIS_Y).center(FORECAST_SLICES, index)
+                TITLE_AXIS_Y_ADJ = TITLE_AXIS_Y + (20 - STD_SIZE) / 2
+                DrawString(draw, today_min_max_temp, FONT_STD_BOLD, YELLOW, TITLE_AXIS_Y_ADJ).left()
+                DrawString(draw, city_name, FONT_STD_BOLD, MAIN_FONT_COLOR, TITLE_AXIS_Y_ADJ).right()
+
+                SUMMARY_AXIS_Y = WEATHERICON_AXIS_Y + WEATHERICON_SIZE
+                DrawString(draw, summary_string, FONT_SMALL, GREEN, SUMMARY_AXIS_Y).left()
+                width, height = DrawString(draw, temp_out_string, FONT_BIG_BOLD, ORANGE, TEMP_OUT_AXIS_Y).left()
+                INFO_AXIS_Y = TEMP_OUT_AXIS_Y
+                RH_STR_AXIS_X = width + 10
+                width, height = DrawString(draw, humidity_string, FONT_STD_BOLD, BLUE, INFO_AXIS_Y).left(RH_STR_AXIS_X)
+                RH_ICON_AXIS_X = RH_STR_AXIS_X + width
+                DrawImage(new_img, images['humidity'], INFO_AXIS_Y, size=25).left(RH_ICON_AXIS_X)
+                FL_STR_AXIS_X = RH_STR_AXIS_X
+                FL_STR_AXIS_Y = INFO_AXIS_Y + 20
+                DrawString(draw, feels_string, FONT_SMALL_BOLD, YELLOW, FL_STR_AXIS_Y).left(FL_STR_AXIS_X)
+                WIND_STR_AXIS_Y = INFO_AXIS_Y + 40
+                DrawString(draw, wind_string, FONT_STD_BOLD, VIOLET, WIND_STR_AXIS_Y).left()
+
+                PRECIP_AXIS_Y = ANIME_AXIS_Y - 10
+
+                if PORTRAIT_MODE:
+                    width, height = DrawString(draw, precip_string, FONT_BIG, PRECIPCOLOR, PRECIP_AXIS_Y).right(30)
+                    SUNRISE_AXIS_X = 0
+                    SUNSET_AXIS_X = 0
+                    SUNRISE_AXIS_Y = PRECIP_AXIS_Y + height
+                else:
+                    width, height = DrawString(draw, precip_string, FONT_BIG, PRECIPCOLOR, PRECIP_AXIS_Y).left(30)
+                    SUNRISE_AXIS_X = SURFACE_WIDTH / 2
+                    SUNSET_AXIS_X = SURFACE_WIDTH / 2
+                    SUNRISE_AXIS_Y = PRECIP_AXIS_Y
+
+                DrawImage(new_img, images['sunrise'], SUNRISE_AXIS_Y, size=25).right(SUNRISE_AXIS_X)
+                DrawString(draw, sunrise, FONT_STD, MAIN_FONT_COLOR, SUNRISE_AXIS_Y + (30 - STD_SIZE) / 2).right(30 + SUNRISE_AXIS_X)
+                SUNSET_AXIS_Y = SUNRISE_AXIS_Y + 30
+                DrawImage(new_img, images['sunset'], SUNSET_AXIS_Y, size=25).right(SUNSET_AXIS_X)
+                DrawString(draw, sunset, FONT_STD, MAIN_FONT_COLOR, SUNSET_AXIS_Y + (30 - STD_SIZE) / 2).right(30 + SUNSET_AXIS_X)
+
+                # 3-Day Forecast Loop
+                for i in range(3):
+                    day_data = daily_forecast[i+1]
+                    ts = convert_timestamp(time.mktime(time.strptime(day_data['datetime'], '%Y-%m-%d')), df_forecast)
+                    min_max = f"{int(day_data['low_temp'])} | {int(day_data['high_temp'])}"
+                    icon = day_data['weather']['icon']
+                    index = [FORECAST_INDEX1, FORECAST_INDEX2, FORECAST_INDEX3][i]
+
+                    DrawString(draw, ts, FONT_SMALL_BOLD, MAIN_FONT_COLOR, FORECAST_DATE_AXIS_Y).center(FORECAST_SLICES, index)
+                    DrawImage(new_img, images.get(icon, images['unknown']), FORECAST_ICON_AXIS_Y, size=FORECAST_ICON_SIZE).center(FORECAST_SLICES, index)
+                    DrawString(draw, min_max, FONT_SMALL_BOLD, ORANGE, FORECAST_TEMP_AXIS_Y).center(FORECAST_SLICES, index)
+            except (KeyError, IndexError, TypeError) as e:
+                logger.warning(f"Skipping weather drawing due to missing data: {e}")
+                DrawString(draw, "Weather Data Unavailable", FONT_BIG_BOLD, RED, 100).center(1, 0)
 
         elif CURRENT_PANEL == 1:
             # --- Panel 1: LCD Input Control ---
