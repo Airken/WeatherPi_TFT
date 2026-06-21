@@ -125,6 +125,7 @@ CURRENT_PANEL = 0
 MAX_PANELS = 2
 SWITCHING_INPUT = False
 HOVERED_BUTTON = None
+LAST_INPUT_INDEX = None
 
 # Rendering Optimization State
 weather_dirty = True
@@ -159,7 +160,13 @@ def switch_monitor_input(index):
     if index < 0 or index >= len(MONITOR_INPUTS):
         return
 
-    global SWITCHING_INPUT
+    global LAST_INPUT_INDEX, SWITCHING_INPUT
+
+    # Don't switch if we are already on this input
+    if index == LAST_INPUT_INDEX:
+        logger.info(f"Already on {MONITOR_INPUTS[index]['name']}, skipping switch.")
+        return
+
     SWITCHING_INPUT = True
     Update.create_surface() # Show "Switching..." UI
 
@@ -171,6 +178,7 @@ def switch_monitor_input(index):
         subprocess.run(['ddcutil', 'setvcp', 'd6', '1'], check=False, capture_output=True)
         # 2. Switch input (VCP 60, value from mapping)
         subprocess.run(['ddcutil', 'setvcp', '60', str(input_info['value'])], check=False, capture_output=True)
+        LAST_INPUT_INDEX = index
     except Exception as e:
         logger.error(f"Failed to switch monitor input: {e}")
     finally:
@@ -178,7 +186,6 @@ def switch_monitor_input(index):
         # Clear any input events that happened during the blocking subprocess call
         pygame.event.clear()
         Update.create_surface() # Restore normal UI
-
 def extract_ip():
     st = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -883,6 +890,24 @@ class Update(object):
             REFRESH_ERROR = True
 
             logger.warning(f'ERROR - json file read by module: {read_ex}')
+
+        # Initialize monitor input state if not yet known
+        global LAST_INPUT_INDEX
+        if LAST_INPUT_INDEX is None:
+            try:
+                # Get current input value (VCP 60)
+                result = subprocess.run(['ddcutil', 'getvcp', '60', '-t'], capture_output=True, text=True, check=False)
+                if result.returncode == 0:
+                    val_str = result.stdout.split()[-1]
+                    # Convert hex (x11) or dec to int
+                    val = int(val_str[1:], 16) if val_str.startswith('x') else int(val_str)
+                    for i, inp in enumerate(MONITOR_INPUTS):
+                        if inp['value'] == val:
+                            LAST_INPUT_INDEX = i
+                            logger.info(f"Initial monitor input detected as {inp['name']}")
+                            break
+            except Exception as e:
+                logger.warning(f"Could not determine initial monitor input: {e}")
 
         Update.icon_path()
 
