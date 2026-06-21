@@ -146,6 +146,38 @@ UPDATING = False
 # Icon State
 WEATHERICON = 'unknown'
 
+# --- Monitor Control (Ported from ddc_panel) ---
+MONITOR_INPUTS = [
+    {'name': 'HDMI', 'value': 0x11},
+    {'name': 'DP', 'value': 0x0F},
+    {'name': 'USB-C', 'value': 0x1B},
+]
+
+def switch_monitor_input(index):
+    """Switches the monitor's input using ddcutil."""
+    if index < 0 or index >= len(MONITOR_INPUTS):
+        return
+
+    global SWITCHING_INPUT
+    SWITCHING_INPUT = True
+    Update.create_surface() # Show "Switching..." UI
+
+    input_info = MONITOR_INPUTS[index]
+    logger.info(f"Switching monitor input to {input_info['name']} (Value: {input_info['value']})")
+
+    try:
+        # 1. Ensure display is powered on (VCP d6, value 1)
+        subprocess.run(['ddcutil', 'setvcp', 'd6', '1'], check=False, capture_output=True)
+        # 2. Switch input (VCP 60, value from mapping)
+        subprocess.run(['ddcutil', 'setvcp', '60', str(input_info['value'])], check=False, capture_output=True)
+    except Exception as e:
+        logger.error(f"Failed to switch monitor input: {e}")
+    finally:
+        SWITCHING_INPUT = False
+        # Clear any input events that happened during the blocking subprocess call
+        pygame.event.clear()
+        Update.create_surface() # Restore normal UI
+
 def extract_ip():
     st = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -984,8 +1016,14 @@ class Update(object):
                 DrawString(draw, min_max, FONT_SMALL_BOLD, ORANGE, FORECAST_TEMP_AXIS_Y).center(FORECAST_SLICES, index)
 
         elif CURRENT_PANEL == 1:
-            # --- Panel 1: Placeholder ---
-            DrawString(draw, "Second Panel", FONT_STD_BOLD, MAIN_FONT_COLOR, TITLE_AXIS_Y).center(1, 0)
+            # --- Panel 1: LCD Input Control ---
+            DrawString(draw, "LCD Input Control", FONT_STD_BOLD, MAIN_FONT_COLOR, TITLE_AXIS_Y).center(1, 0)
+
+            if SWITCHING_INPUT:
+                DrawString(draw, "Switching Input...", FONT_BIG_BOLD, YELLOW, 170).center(1, 0)
+            else:
+                # Placeholder for buttons (to be implemented in next patch)
+                DrawString(draw, "[ Button Placeholder ]", FONT_BIG_BOLD, WHITE, 170).center(1, 0)
 
         # Status region (common)
         local_ip = extract_ip()
@@ -1286,6 +1324,8 @@ def loop():
                 pygame.display.update()
 
         for event in pygame.event.get():
+            if SWITCHING_INPUT:
+                continue
 
             if event.type == pygame.QUIT:
 
@@ -1315,6 +1355,18 @@ def loop():
 
                         logger.info(f"Panel changed to {CURRENT_PANEL}")
                         Update.create_surface()
+                    elif abs(dx) < 15 and abs(dy) < 15: # It's a click
+                        if CURRENT_PANEL == 1:
+                            sy = (event.pos[1] - FIT_SCREEN[1])
+                            # Generic click areas for now (placeholder)
+                            available_height = SURFACE_HEIGHT - 80
+                            btn_h = available_height // 3
+                            if 40 * ZOOM < sy < (40 + btn_h) * ZOOM:
+                                switch_monitor_input(0) # HDMI
+                            elif (40 + btn_h) * ZOOM < sy < (40 + 2 * btn_h) * ZOOM:
+                                switch_monitor_input(1) # DP
+                            elif (40 + 2 * btn_h) * ZOOM < sy < (40 + 3 * btn_h) * ZOOM:
+                                switch_monitor_input(2) # USB-C
                     swipe_start_pos = None
 
             elif event.type == pygame.KEYDOWN:
