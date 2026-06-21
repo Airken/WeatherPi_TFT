@@ -880,22 +880,23 @@ class Update(object):
 
         try:
 
-            data = open(LOG_PATH + 'latest_weather.json').read()
+            with open(LOG_PATH + 'latest_weather.json', 'r') as f:
+                data = f.read()
 
             new_json_data = json.loads(data)
 
+            # Simple validation check for required structure
+            if not isinstance(new_json_data, dict) or 'current' not in new_json_data or 'daily' not in new_json_data:
+                raise ValueError("JSON data missing required 'current' or 'daily' keys")
+
             logger.info('json file read by module')
-            logger.info(f'{new_json_data}')
-
             JSON_DATA = new_json_data
-
             REFRESH_ERROR = False
 
-        except IOError as read_ex:
+        except (IOError, json.JSONDecodeError, ValueError, KeyError) as read_ex:
 
             REFRESH_ERROR = True
-
-            logger.warning(f'ERROR - json file read by module: {read_ex}')
+            logger.warning(f'ERROR - reading or validating weather json: {read_ex}')
 
         # Initialize monitor input state if not yet known
         global LAST_INPUT_INDEX
@@ -922,9 +923,16 @@ class Update(object):
 
         global WEATHERICON, UPDATING
 
+        if not JSON_DATA:
+            return
+
         icon_extension = '.png'
 
-        icon = JSON_DATA['current']['data'][0]['weather']['icon']
+        try:
+            icon = JSON_DATA['current']['data'][0]['weather']['icon']
+        except (KeyError, IndexError):
+            logger.warning("Could not find icon in JSON_DATA")
+            icon = 'unknown'
 
         if os.path.isfile(ICON_PATH + icon + icon_extension):
             WEATHERICON = icon
@@ -942,9 +950,18 @@ class Update(object):
 
         global JSON_DATA, PRECIPCOLOR, PRECIPTYPE
 
-        pop = int(JSON_DATA['daily']['data'][0]['pop'])
-        rain = float(JSON_DATA['daily']['data'][0]['precip'])
-        snow = float(JSON_DATA['daily']['data'][0]['snow'])
+        if not JSON_DATA:
+            return
+
+        try:
+            pop = int(JSON_DATA['daily']['data'][0]['pop'])
+            rain = float(JSON_DATA['daily']['data'][0]['precip'])
+            snow = float(JSON_DATA['daily']['data'][0]['snow'])
+        except (KeyError, IndexError, TypeError):
+            logger.warning("Could not find precipitation data in JSON_DATA")
+            pop = 0
+            rain = 0
+            snow = 0
 
         if pop == 0:
 
