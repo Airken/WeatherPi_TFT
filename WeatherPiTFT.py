@@ -1354,6 +1354,7 @@ def loop():
     logger.info(f"Main loop starting. Target FPS: {TARGET_FPS} (Animation: {ANIMATION})")
 
     swipe_start_pos = None
+    swipe_start_time = 0
     SWIPE_THRESHOLD = 50
 
     while running:
@@ -1447,11 +1448,13 @@ def loop():
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 logger.info(f"Pygame received MOUSEBUTTONDOWN: button={event.button}, pos={event.pos}")
                 swipe_start_pos = event.pos
+                swipe_start_time = pygame.time.get_ticks()
                 draw_event()
 
             elif event.type == pygame.MOUSEBUTTONUP:
                 logger.info(f"Pygame received MOUSEBUTTONUP: button={event.button}, pos={event.pos}")
                 if swipe_start_pos:
+                    duration = pygame.time.get_ticks() - swipe_start_time
                     dx = event.pos[0] - swipe_start_pos[0]
                     dy = event.pos[1] - swipe_start_pos[1]
                     dist_sq = dx*dx + dy*dy
@@ -1468,16 +1471,20 @@ def loop():
                         logger.info(f"Panel changed to {CURRENT_PANEL}")
                         Update.create_surface()
                     elif dist_sq < DRAG_THRESHOLD * DRAG_THRESHOLD: # It's a clean tap/click
-                        if CURRENT_PANEL == 1:
-                            sy = (event.pos[1] - FIT_SCREEN[1])
-                            available_height = SURFACE_HEIGHT - 80
-                            btn_h = available_height // 3
-                            if 40 * ZOOM < sy < (40 + btn_h) * ZOOM:
-                                switch_monitor_input(0) # HDMI
-                            elif (40 + btn_h) * ZOOM < sy < (40 + 2 * btn_h) * ZOOM:
-                                switch_monitor_input(1) # DP
-                            elif (40 + 2 * btn_h) * ZOOM < sy < (40 + 3 * btn_h) * ZOOM:
-                                switch_monitor_input(2) # USB-C
+                        # Check duration: 500ms <= duration <= 2000ms
+                        if 500 <= duration <= 2000:
+                            if CURRENT_PANEL == 1:
+                                sy = (event.pos[1] - FIT_SCREEN[1])
+                                available_height = SURFACE_HEIGHT - 80
+                                btn_h = available_height // 3
+                                if 40 * ZOOM < sy < (40 + btn_h) * ZOOM:
+                                    switch_monitor_input(0) # HDMI
+                                elif (40 + btn_h) * ZOOM < sy < (40 + 2 * btn_h) * ZOOM:
+                                    switch_monitor_input(1) # DP
+                                elif (40 + 2 * btn_h) * ZOOM < sy < (40 + 3 * btn_h) * ZOOM:
+                                    switch_monitor_input(2) # USB-C
+                        else:
+                            logger.info(f"Click ignored. Duration {duration}ms is outside [500ms, 2000ms] range.")
                     swipe_start_pos = None
 
             elif event.type == pygame.KEYDOWN:
