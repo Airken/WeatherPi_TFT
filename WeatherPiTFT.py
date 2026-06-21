@@ -315,12 +315,33 @@ USE_NATIVE = device is not None
 
 # --- 9. Input Device Discovery ---
 INPUT_DEVICE = None
-if config['ENV'] == 'Pi' and os.path.exists('/dev/input'):
-    for dev in sorted(os.listdir('/dev/input')):
-        if dev.startswith('event'):
-            INPUT_DEVICE = f"/dev/input/{dev}"
-            logger.info(f"Input device identified: {INPUT_DEVICE}")
-            break
+if config['ENV'] == 'Pi':
+    if os.path.exists('/dev/input/touchscreen'):
+        INPUT_DEVICE = '/dev/input/touchscreen'
+        logger.info(f"Input device identified via symlink: {INPUT_DEVICE}")
+    else:
+        # Check if stmpe_ts module is loaded
+        try:
+            with open('/proc/modules', 'r') as f:
+                if 'stmpe_ts' in f.read():
+                    logger.info("stmpe_ts kernel module detected")
+                    # If stmpe_ts is loaded but no symlink, try to find it in /dev/input
+                    if os.path.exists('/dev/input'):
+                        for dev in sorted(os.listdir('/dev/input')):
+                            if dev.startswith('event'):
+                                INPUT_DEVICE = f"/dev/input/{dev}"
+                                logger.info(f"Input device identified (stmpe_ts fallback): {INPUT_DEVICE}")
+                                break
+        except Exception as e:
+            logger.warning(f"Could not check /proc/modules: {e}")
+
+    # Final fallback to first event device if still None and /dev/input exists
+    if not INPUT_DEVICE and os.path.exists('/dev/input'):
+        for dev in sorted(os.listdir('/dev/input')):
+            if dev.startswith('event'):
+                INPUT_DEVICE = f"/dev/input/{dev}"
+                logger.info(f"Input device identified (fallback): {INPUT_DEVICE}")
+                break
 
 # --- 10. Pygame & SDL Initialization ---
 if config['ENV'] == 'Pi':
