@@ -195,17 +195,21 @@ class RawInputHandler(threading.Thread):
     def __init__(self, device_path):
         super().__init__(daemon=True)
         self.device_path = device_path
-        # Linux input_event struct format for 64-bit (arm64): 2 longs, 2 shorts, 1 int
-        self.struct_format = 'llHHI'
+        # Linux input_event struct format: 2 longs (time), 2 shorts (type, code), 1 int (value)
+        # On 64-bit Linux, long is 8 bytes. On 32-bit, it is 4 bytes.
+        # We detect based on system bitness.
+        long_size = struct.calcsize('L')
+        self.struct_format = 'LLHHi' if long_size == 4 else 'QQHHi'
         self.event_size = struct.calcsize(self.struct_format)
         self.abs_x = 0
         self.abs_y = 0
+        self.is_down = False
 
     def run(self):
         if not self.device_path or not os.path.exists(self.device_path):
             return
 
-        logger.info(f"Starting raw input listener on {self.device_path}")
+        logger.info(f"Starting raw input listener on {self.device_path} (Format: {self.struct_format})")
         try:
             with open(self.device_path, 'rb') as f:
                 while True:
@@ -222,19 +226,30 @@ class RawInputHandler(threading.Thread):
                         elif code == 1: # ABS_Y
                             self.abs_y = value
 
+                        if self.is_down:
+                            pos = self.scale_coords(self.abs_x, self.abs_y)
+                            pygame.event.post(pygame.event.Event(pygame.MOUSEMOTION, {'pos': pos, 'buttons': (1, 0, 0)}))
+
                     # EV_KEY (1)
                     if ev_type == 1:
                         # BTN_LEFT (272) or BTN_TOUCH (330)
                         if code in [272, 330]:
-                            pos = (self.abs_x, self.abs_y)
+                            self.is_down = (value == 1)
+                            pos = self.scale_coords(self.abs_x, self.abs_y)
                             if value == 1: # Pressed
-                                logger.info(f"Raw Input: Pressed at {pos}")
                                 pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONDOWN, {'pos': pos, 'button': 1}))
                             elif value == 0: # Released
-                                logger.info(f"Raw Input: Released at {pos}")
                                 pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONUP, {'pos': pos, 'button': 1}))
         except Exception as e:
             logger.error(f"Raw input listener crashed: {e}")
+
+    def scale_coords(self, x, y):
+        """Scales raw 0-4095 coordinates to surface pixels. Adjusts for Y inversion observed in logs."""
+        # Raw range 0-4095 is standard for most stmpe610/ads7846 digitizers on Pi
+        scaled_x = int(x / 4095 * SURFACE_WIDTH)
+        # Based on your logs, Y=2948 is near the top (HDMI), so we invert it
+        scaled_y = int((4095 - y) / 4095 * SURFACE_HEIGHT)
+        return (scaled_x + FIT_SCREEN[0], scaled_y + FIT_SCREEN[1])
 
 # --- 6. Environment Specific Setup ---
 try:
