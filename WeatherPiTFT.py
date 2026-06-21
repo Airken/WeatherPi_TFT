@@ -124,6 +124,7 @@ pwm = None
 CURRENT_PANEL = 0
 MAX_PANELS = 2
 SWITCHING_INPUT = False
+HOVERED_BUTTON = None
 
 # Rendering Optimization State
 weather_dirty = True
@@ -397,6 +398,7 @@ CLOCK_SIZE += 8 if not PORTRAIT_MODE else 0
 SMALL_SIZE = int(theme["FONT"]["SMALL_SIZE"] * ZOOM)
 STD_SIZE = int(theme["FONT"]["STD_SIZE"] * ZOOM)
 BIG_SIZE = int(theme["FONT"]["BIG_SIZE"] * ZOOM)
+HUGE_SIZE = int(BIG_SIZE * 1.6)
 
 def get_font(name_key, font_size, bold=False):
     font_name = theme["FONT"]["BOLD" if bold else "MEDIUM"]
@@ -409,6 +411,7 @@ FONT_STD = get_font("MEDIUM", STD_SIZE)
 FONT_STD_BOLD = get_font("BOLD", STD_SIZE, True)
 FONT_BIG = get_font("MEDIUM", BIG_SIZE)
 FONT_BIG_BOLD = get_font("BOLD", BIG_SIZE, True)
+FONT_HUGE_BOLD = get_font("BOLD", HUGE_SIZE, True)
 DATE_FONT = get_font("BOLD", DATE_SIZE, True)
 CLOCK_FONT = get_font("MONO", CLOCK_SIZE)
 
@@ -1022,8 +1025,32 @@ class Update(object):
             if SWITCHING_INPUT:
                 DrawString(draw, "Switching Input...", FONT_BIG_BOLD, YELLOW, 170).center(1, 0)
             else:
-                # Placeholder for buttons (to be implemented in next patch)
-                DrawString(draw, "[ Button Placeholder ]", FONT_BIG_BOLD, WHITE, 170).center(1, 0)
+                # Big block buttons that fulfill the main area
+                buttons = ["HDMI", "DP", "USB-C"]
+                header_space = 40
+                footer_space = 40
+                available_height = SURFACE_HEIGHT - header_space - footer_space
+                button_height = available_height // len(buttons)
+
+                for i, btn_text in enumerate(buttons):
+                    # Calculate box
+                    y_top = header_space + (i * button_height)
+                    y_bottom = y_top + button_height
+
+                    # Highlight if hovered
+                    if HOVERED_BUTTON == i:
+                        draw.rectangle([0, y_top, SURFACE_WIDTH, y_bottom], fill=WHITE)
+                        text_color = BLACK
+                    else:
+                        text_color = WHITE
+
+                    # Draw text in the middle of the box using HUGE font and perfect centering
+                    draw.text((SURFACE_WIDTH // 2, y_top + button_height // 2),
+                              btn_text, font=FONT_HUGE_BOLD, fill=text_color, anchor="mm")
+
+                    # Draw a separator line
+                    if i < len(buttons) - 1:
+                        draw.line([0, y_bottom, SURFACE_WIDTH, y_bottom], fill=DARK_GRAY, width=1)
 
         # Status region (common)
         local_ip = extract_ip()
@@ -1309,8 +1336,8 @@ def loop():
             # Optimization: Create a copy or just recompose to final_img
             # Convert display_surf to RGB for the final paste, but only when needed
             temp_display = display_surf.copy()
+            temp_display.paste(dynamic_surf, (0, 0), dynamic_surf)
             if CURRENT_PANEL == 0:
-                temp_display.paste(dynamic_surf, (0, 0), dynamic_surf)
                 temp_display.paste(time_surf, (0, 0), time_surf)
 
             final_img.paste(temp_display.convert("RGB"), FIT_SCREEN)
@@ -1336,6 +1363,25 @@ def loop():
             elif event.type == pygame.ACTIVEEVENT:
                 # Essential for macOS focus state processing
                 pass
+
+            elif event.type == pygame.MOUSEMOTION:
+                if CURRENT_PANEL == 1:
+                    sy = (event.pos[1] - FIT_SCREEN[1])
+                    new_hover = None
+                    # Header space is 40, footer space is 40. available_height = SURFACE_HEIGHT - 80
+                    available_height = SURFACE_HEIGHT - 80
+                    btn_h = available_height // 3
+                    if 40 * ZOOM < sy < (40 + btn_h) * ZOOM:
+                        new_hover = 0
+                    elif (40 + btn_h) * ZOOM < sy < (40 + 2 * btn_h) * ZOOM:
+                        new_hover = 1
+                    elif (40 + 2 * btn_h) * ZOOM < sy < (40 + 3 * btn_h) * ZOOM:
+                        new_hover = 2
+
+                    global HOVERED_BUTTON
+                    if new_hover != HOVERED_BUTTON:
+                        HOVERED_BUTTON = new_hover
+                        Update.create_surface()
 
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 logger.info(f"Pygame received MOUSEBUTTONDOWN: button={event.button}, pos={event.pos}")
