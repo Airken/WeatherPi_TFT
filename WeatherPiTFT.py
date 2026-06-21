@@ -840,6 +840,15 @@ class Update(object):
             daily_data = requests.get(daily_request_url, headers=HEADERS).json()
             stats_data = requests.get(stats_request_url, headers=HEADERS).json()
 
+            # Validation: Only save if we got actual data, not an error message
+            # WeatherBit error responses often have a 'status_code' or 'error' key
+            if 'error' in current_data or 'error' in daily_data:
+                err_msg = current_data.get('error') or daily_data.get('error')
+                raise ValueError(f"API Error Response: {err_msg}")
+
+            if 'data' not in current_data or 'data' not in daily_data:
+                raise ValueError("API Response missing 'data' key (likely rate limited or invalid key)")
+
             data = {
                 'current': current_data,
                 'daily': daily_data,
@@ -853,11 +862,11 @@ class Update(object):
 
             CONNECTION_ERROR = False
 
-        except (requests.HTTPError, requests.ConnectionError, json.JSONDecodeError) as update_ex:
+        except (requests.HTTPError, requests.ConnectionError, json.JSONDecodeError, ValueError) as update_ex:
 
             CONNECTION_ERROR = True
 
-            logger.warning(f'Connection or Parse ERROR: {update_ex}')
+            logger.warning(f'Update ERROR (keeping last valid data): {update_ex}')
 
         except Exception as e:
 
