@@ -853,11 +853,17 @@ class Update(object):
 
             CONNECTION_ERROR = False
 
-        except (requests.HTTPError, requests.ConnectionError) as update_ex:
+        except (requests.HTTPError, requests.ConnectionError, json.JSONDecodeError) as update_ex:
 
             CONNECTION_ERROR = True
 
-            logger.warning(f'Connection ERROR: {update_ex}')
+            logger.warning(f'Connection or Parse ERROR: {update_ex}')
+
+        except Exception as e:
+
+            CONNECTION_ERROR = True
+
+            logger.error(f'Unexpected ERROR in update_json: {e}')
 
     @staticmethod
     def read_json():
