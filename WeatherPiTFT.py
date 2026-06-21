@@ -33,6 +33,7 @@ import os
 import random
 import socket
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -120,6 +121,9 @@ THREADS = []
 JSON_DATA = {}
 device = None
 pwm = None
+CURRENT_PANEL = 0
+MAX_PANELS = 2
+SWITCHING_INPUT = False
 
 # Rendering Optimization State
 weather_dirty = True
@@ -141,9 +145,6 @@ UPDATING = False
 
 # Icon State
 WEATHERICON = 'unknown'
-FORECASTICON_DAY_1 = 'unknown'
-FORECASTICON_DAY_2 = 'unknown'
-FORECASTICON_DAY_3 = 'unknown'
 
 def extract_ip():
     st = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -817,55 +818,20 @@ class Update(object):
     @staticmethod
     def icon_path():
 
-        global WEATHERICON, FORECASTICON_DAY_1, \
-            FORECASTICON_DAY_2, FORECASTICON_DAY_3, PRECIPTYPE, PRECIPCOLOR, UPDATING
+        global WEATHERICON, UPDATING
 
         icon_extension = '.png'
 
-        updated_list = []
-
         icon = JSON_DATA['current']['data'][0]['weather']['icon']
 
-        forecast_icon_1 = JSON_DATA['daily']['data'][1]['weather']['icon']
-        forecast_icon_2 = JSON_DATA['daily']['data'][2]['weather']['icon']
-        forecast_icon_3 = JSON_DATA['daily']['data'][3]['weather']['icon']
-
-        forecast = (str(icon), str(forecast_icon_1), str(forecast_icon_2), str(forecast_icon_3))
-
-        logger.debug(forecast)
-
-        logger.debug(f'validating path: {forecast}')
-
-        for icon in forecast:
-
-            if os.path.isfile(ICON_PATH + icon + icon_extension):
-
-                logger.debug(f'TRUE : {icon}')
-
-                updated_list.append(icon)
-
-            else:
-
-                logger.warning(f'FALSE : {icon}')
-
-                updated_list.append('unknown')
-
-        WEATHERICON = updated_list[0]
-        FORECASTICON_DAY_1 = updated_list[1]
-        FORECASTICON_DAY_2 = updated_list[2]
-        FORECASTICON_DAY_3 = updated_list[3]
+        if os.path.isfile(ICON_PATH + icon + icon_extension):
+            WEATHERICON = icon
+        else:
+            logger.warning(f'Icon not found: {icon}')
+            WEATHERICON = 'unknown'
 
         global PATH_ERROR
-
-        if any("unknown" in s for s in updated_list):
-
-            PATH_ERROR = True
-
-        else:
-
-            PATH_ERROR = False
-
-        logger.info(f'update path for icons: {updated_list}')
+        PATH_ERROR = (WEATHERICON == 'unknown')
 
         Update.get_precip_type()
 
@@ -903,6 +869,8 @@ class Update(object):
 
     @staticmethod
     def create_surface():
+        if not JSON_DATA:
+            return
 
         current_forecast = JSON_DATA['current']['data'][0]
         daily_forecast = JSON_DATA['daily']['data']
@@ -923,24 +891,8 @@ class Update(object):
         feels_string = str(f'Feels: {feels_like}')
 
         today = daily_forecast[0]
-        day_1 = daily_forecast[1]
-        day_2 = daily_forecast[2]
-        day_3 = daily_forecast[3]
-
         df_forecast = theme["DATE_FORMAT"]["FORECAST_DAY"]
         df_sun = theme["DATE_FORMAT"]["SUNRISE_SUNSET"]
-
-        day_1_ts = time.mktime(time.strptime(day_1['datetime'], '%Y-%m-%d'))
-        day_1_ts = convert_timestamp(day_1_ts, df_forecast)
-        day_2_ts = time.mktime(time.strptime(day_2['datetime'], '%Y-%m-%d'))
-        day_2_ts = convert_timestamp(day_2_ts, df_forecast)
-        day_3_ts = time.mktime(time.strptime(day_3['datetime'], '%Y-%m-%d'))
-        day_3_ts = convert_timestamp(day_3_ts, df_forecast)
-
-        today_min_max_temp = f"{int(today['low_temp'])}{temp_out_unit} | {int(today['high_temp'])}{temp_out_unit}"
-        day_1_min_max_temp = f"{int(day_1['low_temp'])} | {int(day_1['high_temp'])}"
-        day_2_min_max_temp = f"{int(day_2['low_temp'])} | {int(day_2['high_temp'])}"
-        day_3_min_max_temp = f"{int(day_3['low_temp'])} | {int(day_3['high_temp'])}"
 
         sunrise = convert_timestamp(today['sunrise_ts'], df_sun)
         sunset = convert_timestamp(today['sunset_ts'], df_sun)
@@ -964,104 +916,91 @@ class Update(object):
         draw_status(new_img, 'refresh', RED if REFRESH_ERROR else GREEN, 1)
         draw_status(new_img, 'path', RED if PATH_ERROR else GREEN, 0)
 
-        WeatherImage = DrawImage(new_img, images[WEATHERICON], WEATHERICON_AXIS_Y, size=WEATHERICON_SIZE)
-        if PORTRAIT_MODE:
-            WeatherImage.left()
-        else:
-            WeatherImage.center(4, 0)
+        if CURRENT_PANEL == 0:
+            # --- Panel 0: Main Weather View ---
+            today_min_max_temp = f"{int(today['low_temp'])}{temp_out_unit} | {int(today['high_temp'])}{temp_out_unit}"
 
-        if not ANIMATION:
-            if PRECIPTYPE == config['LOCALE']['RAIN_STR']:
+            WeatherImage = DrawImage(new_img, images[WEATHERICON], WEATHERICON_AXIS_Y, size=WEATHERICON_SIZE)
+            if PORTRAIT_MODE:
+                WeatherImage.left()
+            else:
+                WeatherImage.center(4, 0)
 
-                DrawImage(new_img, images['preciprain'], size=25).draw_position(pos=(ANIME_AXIS_X, ANIME_AXIS_Y))
+            if not ANIMATION:
+                if PRECIPTYPE == config['LOCALE']['RAIN_STR']:
+                    DrawImage(new_img, images['preciprain'], size=25).draw_position(pos=(ANIME_AXIS_X, ANIME_AXIS_Y))
+                elif PRECIPTYPE == config['LOCALE']['SNOW_STR']:
+                    DrawImage(new_img, images['precipsnow'], size=25).draw_position(pos=(ANIME_AXIS_X, ANIME_AXIS_Y))
 
-            elif PRECIPTYPE == config['LOCALE']['SNOW_STR']:
+            draw_moon_layer(new_img, MOONICON_AXIS_Y, int(MOONICON_SIZE * ZOOM))
 
-                DrawImage(new_img, images['precipsnow'], size=25).draw_position(pos=(ANIME_AXIS_X, ANIME_AXIS_Y))
+            TITLE_AXIS_Y_ADJ = TITLE_AXIS_Y + (20 - STD_SIZE) / 2
+            DrawString(draw, today_min_max_temp, FONT_STD_BOLD, YELLOW, TITLE_AXIS_Y_ADJ).left()
+            DrawString(draw, city_name, FONT_STD_BOLD, MAIN_FONT_COLOR, TITLE_AXIS_Y_ADJ).right()
 
-        draw_moon_layer(new_img, MOONICON_AXIS_Y, int(MOONICON_SIZE * ZOOM))
+            SUMMARY_AXIS_Y = WEATHERICON_AXIS_Y + WEATHERICON_SIZE
+            DrawString(draw, summary_string, FONT_SMALL, GREEN, SUMMARY_AXIS_Y).left()
+            width, height = DrawString(draw, temp_out_string, FONT_BIG_BOLD, ORANGE, TEMP_OUT_AXIS_Y).left()
+            INFO_AXIS_Y = TEMP_OUT_AXIS_Y
+            RH_STR_AXIS_X = width + 10
+            width, height = DrawString(draw, humidity_string, FONT_STD_BOLD, BLUE, INFO_AXIS_Y).left(RH_STR_AXIS_X)
+            RH_ICON_AXIS_X = RH_STR_AXIS_X + width
+            DrawImage(new_img, images['humidity'], INFO_AXIS_Y, size=25).left(RH_ICON_AXIS_X)
+            FL_STR_AXIS_X = RH_STR_AXIS_X
+            FL_STR_AXIS_Y = INFO_AXIS_Y + 20
+            DrawString(draw, feels_string, FONT_SMALL_BOLD, YELLOW, FL_STR_AXIS_Y).left(FL_STR_AXIS_X)
+            WIND_STR_AXIS_Y = INFO_AXIS_Y + 40
+            DrawString(draw, wind_string, FONT_STD_BOLD, VIOLET, WIND_STR_AXIS_Y).left()
 
-        # draw all the strings
-        TITLE_AXIS_Y_ADJ = TITLE_AXIS_Y + (20 - STD_SIZE) / 2
-        DrawString(draw, today_min_max_temp, FONT_STD_BOLD, YELLOW, TITLE_AXIS_Y_ADJ).left()
-        DrawString(draw, city_name, FONT_STD_BOLD, MAIN_FONT_COLOR, TITLE_AXIS_Y_ADJ).right()
+            PRECIP_AXIS_Y = ANIME_AXIS_Y - 10
 
-        SUMMARY_AXIS_Y = WEATHERICON_AXIS_Y + WEATHERICON_SIZE
-        DrawString(draw, summary_string, FONT_SMALL, GREEN, SUMMARY_AXIS_Y).left()
-        width, height = DrawString(draw, temp_out_string, FONT_BIG_BOLD, ORANGE, TEMP_OUT_AXIS_Y).left()
-        INFO_AXIS_Y = TEMP_OUT_AXIS_Y
-        RH_STR_AXIS_X = width + 10
-        width, height = DrawString(draw, humidity_string, FONT_STD_BOLD, BLUE, INFO_AXIS_Y).left(RH_STR_AXIS_X)
-        RH_ICON_AXIS_X = RH_STR_AXIS_X + width
-        DrawImage(new_img, images['humidity'], INFO_AXIS_Y, size=25).left(RH_ICON_AXIS_X)
-        FL_STR_AXIS_X = RH_STR_AXIS_X
-        FL_STR_AXIS_Y = INFO_AXIS_Y + 20
-        DrawString(draw, feels_string, FONT_SMALL_BOLD, YELLOW, FL_STR_AXIS_Y).left(FL_STR_AXIS_X)
-        WIND_STR_AXIS_Y = INFO_AXIS_Y + 40
-        DrawString(draw, wind_string, FONT_STD_BOLD, VIOLET, WIND_STR_AXIS_Y).left()
-        logger.info(f'INFO_AXIS_Y: {INFO_AXIS_Y}')
+            if PORTRAIT_MODE:
+                width, height = DrawString(draw, precip_string, FONT_BIG, PRECIPCOLOR, PRECIP_AXIS_Y).right(30)
+                SUNRISE_AXIS_X = 0
+                SUNSET_AXIS_X = 0
+                SUNRISE_AXIS_Y = PRECIP_AXIS_Y + height
+            else:
+                width, height = DrawString(draw, precip_string, FONT_BIG, PRECIPCOLOR, PRECIP_AXIS_Y).left(30)
+                SUNRISE_AXIS_X = SURFACE_WIDTH / 2
+                SUNSET_AXIS_X = SURFACE_WIDTH / 2
+                SUNRISE_AXIS_Y = PRECIP_AXIS_Y
 
-        PRECIP_AXIS_Y = ANIME_AXIS_Y - 10
+            DrawImage(new_img, images['sunrise'], SUNRISE_AXIS_Y, size=25).right(SUNRISE_AXIS_X)
+            DrawString(draw, sunrise, FONT_STD, MAIN_FONT_COLOR, SUNRISE_AXIS_Y + (30 - STD_SIZE) / 2).right(30 + SUNRISE_AXIS_X)
+            SUNSET_AXIS_Y = SUNRISE_AXIS_Y + 30
+            DrawImage(new_img, images['sunset'], SUNSET_AXIS_Y, size=25).right(SUNSET_AXIS_X)
+            DrawString(draw, sunset, FONT_STD, MAIN_FONT_COLOR, SUNSET_AXIS_Y + (30 - STD_SIZE) / 2).right(30 + SUNSET_AXIS_X)
 
-        if PORTRAIT_MODE:
-            width, height = DrawString(draw, precip_string, FONT_BIG, PRECIPCOLOR, PRECIP_AXIS_Y).right(30)
-            SUNRISE_AXIS_X = 0
-            SUNSET_AXIS_X = 0
-            SUNRISE_AXIS_Y = PRECIP_AXIS_Y + height
-        else:
-            width, height = DrawString(draw, precip_string, FONT_BIG, PRECIPCOLOR, PRECIP_AXIS_Y).left(30)
-            SUNRISE_AXIS_X = SURFACE_WIDTH / 2
-            SUNSET_AXIS_X = SURFACE_WIDTH / 2
-            SUNRISE_AXIS_Y = PRECIP_AXIS_Y
+            # 3-Day Forecast Loop
+            for i in range(3):
+                day_data = daily_forecast[i+1]
+                ts = convert_timestamp(time.mktime(time.strptime(day_data['datetime'], '%Y-%m-%d')), df_forecast)
+                min_max = f"{int(day_data['low_temp'])} | {int(day_data['high_temp'])}"
+                icon = day_data['weather']['icon']
+                index = [FORECAST_INDEX1, FORECAST_INDEX2, FORECAST_INDEX3][i]
 
-        DrawImage(new_img, images['sunrise'], SUNRISE_AXIS_Y, size=25).right(SUNRISE_AXIS_X)
-        DrawString(draw, sunrise, FONT_STD, MAIN_FONT_COLOR, SUNRISE_AXIS_Y + (30 - STD_SIZE) / 2).right(30 + SUNRISE_AXIS_X)
-        SUNSET_AXIS_Y = SUNRISE_AXIS_Y + 30
-        DrawImage(new_img, images['sunset'], SUNSET_AXIS_Y, size=25).right(SUNSET_AXIS_X)
-        DrawString(draw, sunset, FONT_STD, MAIN_FONT_COLOR, SUNSET_AXIS_Y + (30 - STD_SIZE) / 2).right(30 + SUNSET_AXIS_X)
-        # Forecast region
-        DrawString(draw, day_1_ts, FONT_SMALL_BOLD, MAIN_FONT_COLOR, FORECAST_DATE_AXIS_Y).center(FORECAST_SLICES, FORECAST_INDEX1)
-        DrawString(draw, day_2_ts, FONT_SMALL_BOLD, MAIN_FONT_COLOR, FORECAST_DATE_AXIS_Y).center(FORECAST_SLICES, FORECAST_INDEX2)
-        DrawString(draw, day_3_ts, FONT_SMALL_BOLD, MAIN_FONT_COLOR, FORECAST_DATE_AXIS_Y).center(FORECAST_SLICES, FORECAST_INDEX3)
+                DrawString(draw, ts, FONT_SMALL_BOLD, MAIN_FONT_COLOR, FORECAST_DATE_AXIS_Y).center(FORECAST_SLICES, index)
+                DrawImage(new_img, images.get(icon, images['unknown']), FORECAST_ICON_AXIS_Y, size=FORECAST_ICON_SIZE).center(FORECAST_SLICES, index)
+                DrawString(draw, min_max, FONT_SMALL_BOLD, ORANGE, FORECAST_TEMP_AXIS_Y).center(FORECAST_SLICES, index)
 
-        DrawImage(new_img, images[FORECASTICON_DAY_1], FORECAST_ICON_AXIS_Y, size=FORECAST_ICON_SIZE).center(FORECAST_SLICES, FORECAST_INDEX1)
-        DrawImage(new_img, images[FORECASTICON_DAY_2], FORECAST_ICON_AXIS_Y, size=FORECAST_ICON_SIZE).center(FORECAST_SLICES, FORECAST_INDEX2)
-        DrawImage(new_img, images[FORECASTICON_DAY_3], FORECAST_ICON_AXIS_Y, size=FORECAST_ICON_SIZE).center(FORECAST_SLICES, FORECAST_INDEX3)
+        elif CURRENT_PANEL == 1:
+            # --- Panel 1: Placeholder ---
+            DrawString(draw, "Second Panel", FONT_STD_BOLD, MAIN_FONT_COLOR, TITLE_AXIS_Y).center(1, 0)
 
-        DrawString(draw, day_1_min_max_temp, FONT_SMALL_BOLD, ORANGE, FORECAST_TEMP_AXIS_Y).center(FORECAST_SLICES, FORECAST_INDEX1)
-        DrawString(draw, day_2_min_max_temp, FONT_SMALL_BOLD, ORANGE, FORECAST_TEMP_AXIS_Y).center(FORECAST_SLICES, FORECAST_INDEX2)
-        DrawString(draw, day_3_min_max_temp, FONT_SMALL_BOLD, ORANGE, FORECAST_TEMP_AXIS_Y).center(FORECAST_SLICES, FORECAST_INDEX3)
-
-        # Status region
+        # Status region (common)
         local_ip = extract_ip()
         DrawString(draw, local_ip, FONT_SMALL_BOLD, MAIN_FONT_COLOR, STATUS_AXIS_Y).center(1, 0)
 
         if config["DISPLAY"]["SHOW_API_STATS"]:
             DrawString(draw, str(stats_data['calls_remaining']), FONT_SMALL_BOLD, BLUE, STATUS_AXIS_Y).left()
 
-        #DrawString(draw, wind_direction, FONT_SMALL_BOLD, MAIN_FONT_COLOR, 250).center(3, 2)
-        #DrawString(draw, wind_speed_string, FONT_SMALL_BOLD, MAIN_FONT_COLOR, 300).center(3, 2)
-
         weather_surf = new_img
         weather_dirty = True
-
-        logger.info(f'summary: {summary_string}')
-        logger.info(f'temp out: {temp_out_string}')
-        logger.info(f'{PRECIPTYPE}: {precip_string}')
-        logger.info(f'icon: {WEATHERICON}')
-        logger.info(f'forecast: '
-                    f'{day_1_ts} {day_1_min_max_temp} {FORECASTICON_DAY_1}; '
-                    f'{day_2_ts} {day_2_min_max_temp} {FORECASTICON_DAY_2}; '
-                    f'{day_3_ts} {day_3_min_max_temp} {FORECASTICON_DAY_3}')
-        logger.info(f'sunrise: {sunrise} ; sunset {sunset}')
-        logger.info(f'WindSpeed: {wind_speed_string}')
 
         # remove the ended timer and threads
         global THREADS
         THREADS = [t for t in THREADS if t.is_alive()]
-        logging.info(f'threads cleaned: {len(THREADS)} left in the queue')
-
-        UPDATING = pygame.time.get_ticks() + 1500  # 1.5 seconds
+        UPDATING = pygame.time.get_ticks() + 1500
 
         return weather_surf
 
@@ -1271,7 +1210,7 @@ def draw_event(color=RED):
 
 
 def loop():
-    global weather_dirty, final_img, display_surf
+    global weather_dirty, final_img, display_surf, CURRENT_PANEL
 
     if INPUT_DEVICE:
         raw_input = RawInputHandler(INPUT_DEVICE)
@@ -1287,6 +1226,9 @@ def loop():
     # Target FPS: use configured FPS if animation is enabled, otherwise use a very low FPS to save CPU
     TARGET_FPS = FPS if ANIMATION else 5
     logger.info(f"Main loop starting. Target FPS: {TARGET_FPS} (Animation: {ANIMATION})")
+
+    swipe_start_pos = None
+    SWIPE_THRESHOLD = 50
 
     while running:
         any_dirty = False
@@ -1329,8 +1271,9 @@ def loop():
             # Optimization: Create a copy or just recompose to final_img
             # Convert display_surf to RGB for the final paste, but only when needed
             temp_display = display_surf.copy()
-            temp_display.paste(dynamic_surf, (0, 0), dynamic_surf)
-            temp_display.paste(time_surf, (0, 0), time_surf)
+            if CURRENT_PANEL == 0:
+                temp_display.paste(dynamic_surf, (0, 0), dynamic_surf)
+                temp_display.paste(time_surf, (0, 0), time_surf)
 
             final_img.paste(temp_display.convert("RGB"), FIT_SCREEN)
 
@@ -1356,7 +1299,23 @@ def loop():
 
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 logger.info(f"Pygame received MOUSEBUTTONDOWN: button={event.button}, pos={event.pos}")
+                swipe_start_pos = event.pos
                 draw_event()
+
+            elif event.type == pygame.MOUSEBUTTONUP:
+                logger.info(f"Pygame received MOUSEBUTTONUP: button={event.button}, pos={event.pos}")
+                if swipe_start_pos:
+                    dx = event.pos[0] - swipe_start_pos[0]
+                    dy = event.pos[1] - swipe_start_pos[1]
+                    if abs(dx) > SWIPE_THRESHOLD and abs(dx) > abs(dy):
+                        if dx > 0: # Swipe Right -> Previous Panel
+                            CURRENT_PANEL = (CURRENT_PANEL - 1) % MAX_PANELS
+                        else: # Swipe Left -> Next Panel
+                            CURRENT_PANEL = (CURRENT_PANEL + 1) % MAX_PANELS
+
+                        logger.info(f"Panel changed to {CURRENT_PANEL}")
+                        Update.create_surface()
+                    swipe_start_pos = None
 
             elif event.type == pygame.KEYDOWN:
 
