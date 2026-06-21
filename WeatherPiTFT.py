@@ -57,38 +57,51 @@ try:
 except ImportError:
     HardwarePWM = None
 
+# --- 1. Constants & Path Setup ---
 PATH = sys.path[0] + '/'
 ICON_PATH = PATH + '/icons/'
 FONT_PATH = PATH + '/fonts/'
 LOG_PATH = PATH + '/logs/'
 
-# create logger
+# --- 2. Logging Setup ---
 logger = logging.getLogger(__package__)
 logging.getLogger("PIL").setLevel(logging.WARNING)
 logging.getLogger("urllib3").setLevel(logging.WARNING)
 logger.setLevel(logging.INFO)
 
-# create console handler and set level to debug
-ch = logging.StreamHandler()
-ch.setLevel(logging.INFO)
+if not logger.handlers:
+    ch = logging.StreamHandler()
+    ch.setLevel(logging.INFO)
+    formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+    ch.setFormatter(formatter)
+    logger.addHandler(ch)
 
-# create formatter
-formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-
-# add formatter to ch
-ch.setFormatter(formatter)
-
-# add ch to logger
-logger.addHandler(ch)
-
-config_data = open(PATH + 'config.json').read()
-config = json.loads(config_data)
+# --- 3. Configuration & Theme Loading ---
+try:
+    config_data = open(PATH + 'config.json').read()
+    config = json.loads(config_data)
+except FileNotFoundError:
+    # Fallback to my.config if config.json is missing
+    logger.warning("config.json not found, trying my.config")
+    config_data = open(PATH + 'my.config').read()
+    config = json.loads(config_data)
 
 theme_config = config["THEME"]
-
 theme_settings = open(PATH + theme_config).read()
 theme = json.loads(theme_settings)
 
+# --- Colors ---
+BLACK = tuple(theme["COLOR"]["BLACK"])
+DARK_GRAY = tuple(theme["COLOR"]["DARK_GRAY"])
+WHITE = tuple(theme["COLOR"]["WHITE"])
+RED = tuple(theme["COLOR"]["RED"])
+GREEN = tuple(theme["COLOR"]["GREEN"])
+BLUE = tuple(theme["COLOR"]["BLUE"])
+YELLOW = tuple(theme["COLOR"]["YELLOW"])
+ORANGE = tuple(theme["COLOR"]["ORANGE"])
+VIOLET = tuple(theme["COLOR"]["VIOLET"])
+
+# --- 4. API & Locale Settings ---
 SERVER = config['WEATHERBIT_URL']
 HEADERS = {}
 WEATHERBIT_COUNTRY = config['WEATHERBIT_COUNTRY']
@@ -98,13 +111,15 @@ WEATHERBIT_CITYID = config['WEATHERBIT_CITYID']
 WEATHERBIT_HOURS = config['WEATHERBIT_HOURS']
 WEATHERBIT_DAYS = config['WEATHERBIT_DAYS']
 METRIC = config['LOCALE']['METRIC']
+WEATHERBIT_IO_KEY = config.get('WEATHERBIT_IO_KEY', '')
 
 locale.setlocale(locale.LC_ALL, (config['LOCALE']['ISO'], 'UTF-8'))
 
+# --- 5. Global State Trackers ---
 THREADS = []
-
+JSON_DATA = {}
 device = None
-WEATHERBIT_IO_KEY = config.get('WEATHERBIT_IO_KEY', '')
+pwm = None
 
 # Rendering Optimization State
 weather_dirty = True
@@ -113,77 +128,22 @@ last_date_string = ""
 last_status_state = (None, None, None) # (CONNECTION, UPDATING, READING)
 final_img = None
 
-try:
-    # if you do local development you can add a mock server (e.g. from postman.io our your homebrew solution)
-    # simple add this variables to your config.json to save api-requests
-    # or to create your own custom test data for your own dashboard views)
-    if config['ENV'] == 'DEV':
-        SERVER = config['MOCKSERVER_URL']
-        WEATHERBIT_IO_KEY = config['WEATHERBIT_DEV_KEY']
-        HEADERS = {'X-Api-Key': f'{config["MOCKSERVER_API_KEY"]}'}
+# Status Flags
+CONNECTION_ERROR = True
+REFRESH_ERROR = True
+PATH_ERROR = True
+PRECIPTYPE = 'NULL'
+PRECIPCOLOR = WHITE
 
-    elif config['ENV'] == 'STAGE':
-        WEATHERBIT_IO_KEY = config['WEATHERBIT_DEV_KEY']
+CONNECTION = None
+READING = None
+UPDATING = False
 
-    elif config['ENV'] == 'Pi':
-        LOG_PATH = '/mnt/ramdisk/'
-        WEATHERBIT_IO_KEY = config['WEATHERBIT_IO_KEY']
-
-        # Initialize luma.core linux_framebuffer device
-        fb_device = config['DISPLAY']['FRAMEBUFFER'] or "/dev/fb1"
-        device = linux_framebuffer(fb_device)
-        logger.info(f"Initialized luma.core linux_framebuffer on {fb_device}")
-
-        # Disable cursor blinking on the console
-        try:
-            os.system('setterm -cursor off > /dev/tty1')
-            if os.path.exists('/sys/class/graphics/fbcon/cursor_blink'):
-                os.system('echo 0 | sudo tee /sys/class/graphics/fbcon/cursor_blink > /dev/null')
-        except Exception as e:
-            logger.warning(f"Could not disable cursor: {e}")
-
-    logger.info(f"STARTING IN {config['ENV']} MODE")
-
-
-except Exception as e:
-    logger.warning(f"Configuration failed: {e}")
-    # Continue to allow running on macOS even if Pi-specific config fails
-
-
-def quit_all():
-    if device:
-        try:
-            device.hide()
-            device.clear()
-        except Exception:
-            pass
-
-    if config['ENV'] == 'Pi':
-        try:
-            os.system('setterm -cursor on > /dev/tty1')
-            if os.path.exists('/sys/class/graphics/fbcon/cursor_blink'):
-                os.system('echo 1 | sudo tee /sys/class/graphics/fbcon/cursor_blink > /dev/null')
-        except Exception:
-            pass
-
-    if PWM:
-        pwm.stop()
-        backlight_path = "/sys/class/backlight/soc:backlight/brightness"
-        if os.path.exists(backlight_path):
-            os.system(f"echo 1 | sudo tee {backlight_path}")
-
-    pygame.display.quit()
-    pygame.quit()
-
-    global THREADS
-
-    for thread in THREADS:
-        logger.info(f'Thread killed {thread}')
-        thread.cancel()
-        thread.join()
-
-    sys.exit()
-
+# Icon State
+WEATHERICON = 'unknown'
+FORECASTICON_DAY_1 = 'unknown'
+FORECASTICON_DAY_2 = 'unknown'
+FORECASTICON_DAY_3 = 'unknown'
 
 def extract_ip():
     st = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -195,7 +155,6 @@ def extract_ip():
     finally:
         st.close()
     return IP
-
 
 class RawInputHandler(threading.Thread):
     """Manually reads raw input events from /dev/input devices when pygame's drivers fail."""
@@ -243,73 +202,94 @@ class RawInputHandler(threading.Thread):
         except Exception as e:
             logger.error(f"Raw input listener crashed: {e}")
 
+# --- 6. Environment Specific Setup ---
+try:
+    if config['ENV'] == 'DEV':
+        SERVER = config['MOCKSERVER_URL']
+        WEATHERBIT_IO_KEY = config['WEATHERBIT_DEV_KEY']
+        HEADERS = {'X-Api-Key': f'{config["MOCKSERVER_API_KEY"]}'}
 
-PWM = config['DISPLAY']['PWM']
+    elif config['ENV'] == 'STAGE':
+        WEATHERBIT_IO_KEY = config['WEATHERBIT_DEV_KEY']
+
+    elif config['ENV'] == 'Pi':
+        LOG_PATH = '/mnt/ramdisk/'
+        WEATHERBIT_IO_KEY = config['WEATHERBIT_IO_KEY']
+
+        # Initialize luma.core linux_framebuffer device
+        fb_device = config['DISPLAY']['FRAMEBUFFER'] or "/dev/fb1"
+        if linux_framebuffer:
+            device = linux_framebuffer(fb_device)
+            logger.info(f"Initialized luma.core linux_framebuffer on {fb_device}")
+
+        # Disable cursor blinking on the console
+        try:
+            os.system('setterm -cursor off > /dev/tty1')
+            if os.path.exists('/sys/class/graphics/fbcon/cursor_blink'):
+                os.system('echo 0 | sudo tee /sys/class/graphics/fbcon/cursor_blink > /dev/null')
+        except Exception as e:
+            logger.warning(f"Could not disable cursor: {e}")
+
+    logger.info(f"STARTING IN {config['ENV']} MODE")
+
+except Exception as e:
+    logger.warning(f"Environment setup partial failure: {e}")
+
+# --- 7. PWM Brightness Control Setup ---
+PWM_PIN = config['DISPLAY']['PWM']
 PWM_CLOCK = config['DISPLAY']['PWM_CLOCK']
 PWM_DIMMED_DUTY = config['DISPLAY']['PWM_DIMMED_DUTY']
 PWM_DEFAULT_DUTY = config['DISPLAY']['PWM_DEFAULT_DUTY']
 
 def gpio_to_channel(num):
-    # reference
-    # https://github.com/dotnet/iot/blob/main/Documentation/raspi-pwm.md
-    chann = {
-        12: 0,
-        18: 0,
-        13: 1,
-        19: 1,
-    }
+    chann = {12: 0, 18: 0, 13: 1, 19: 1}
     return chann.get(num, -1)
 
-if PWM and HardwarePWM:
-    chann = gpio_to_channel(PWM)
+if PWM_PIN and HardwarePWM:
+    chann = gpio_to_channel(PWM_PIN)
     backlight_path = "/sys/class/backlight/soc:backlight/brightness"
 
     if chann == -1:
-        logger.warning(f'PIN {PWM} does not support PWM feature')
-        PWM = False
+        logger.warning(f'PIN {PWM_PIN} does not support PWM feature')
+        PWM_PIN = False
     elif not os.path.exists(backlight_path):
         logger.info(f'Backlight control file not found at {backlight_path}. Skipping PWM.')
-        PWM = False
+        PWM_PIN = False
     else:
-        logger.info(f'set PWM for brightness control to PIN {PWM}')
+        logger.info(f'Setting PWM for brightness control on PIN {PWM_PIN}')
         os.system(f"echo 0 | sudo tee {backlight_path}")
         pwm = HardwarePWM(pwm_channel=chann, hz=int(PWM_CLOCK))
         pwm.start(100)
 else:
-    if PWM and not HardwarePWM:
+    if PWM_PIN and not HardwarePWM:
         logger.warning('PWM requested but HardwarePWM library not found')
-    PWM = False
-    logger.info('no PWM for brightness control configured')
+    PWM_PIN = False
+    logger.info('No PWM for brightness control configured')
 
-
-# display settings from theme config
+# --- 8. Display & Rendering Constants ---
 DISPLAY_WIDTH = int(config["DISPLAY"]["WIDTH"])
 DISPLAY_HEIGHT = int(config["DISPLAY"]["HEIGHT"])
 
-# If luma device is present, override DISPLAY_WIDTH/HEIGHT with actual hardware dimensions
 if device:
     DISPLAY_WIDTH = device.width
     DISPLAY_HEIGHT = device.height
     logger.info(f"Overriding DISPLAY_WIDTH/HEIGHT from luma device: {DISPLAY_WIDTH}x{DISPLAY_HEIGHT}")
 
-# the drawing area to place all text and img on
 SURFACE_WIDTH = int(config["DISPLAY"]["WIDTH"])
 SURFACE_HEIGHT = int(config["DISPLAY"]["HEIGHT"])
+USE_NATIVE = device is not None
 
-USE_NATIVE = device
-
-# --- Pygame Initialization Prep ---
+# --- 9. Input Device Discovery ---
 INPUT_DEVICE = None
-if config['ENV'] == 'Pi':
-    # Auto-discover input device for manual capture
-    if os.path.exists('/dev/input'):
-        for dev in sorted(os.listdir('/dev/input')):
-            if dev.startswith('event'):
-                INPUT_DEVICE = f"/dev/input/{dev}"
-                logger.info(f"Input device identified for manual listener: {INPUT_DEVICE}")
-                break
+if config['ENV'] == 'Pi' and os.path.exists('/dev/input'):
+    for dev in sorted(os.listdir('/dev/input')):
+        if dev.startswith('event'):
+            INPUT_DEVICE = f"/dev/input/{dev}"
+            logger.info(f"Input device identified: {INPUT_DEVICE}")
+            break
 
-    # Use dummy driver to avoid 'fbcon not available' errors
+# --- 10. Pygame & SDL Initialization ---
+if config['ENV'] == 'Pi':
     os.environ["SDL_VIDEODRIVER"] = "dummy"
     if config['DISPLAY'].get('FRAMEBUFFER'):
         os.environ["SDL_FBDEV"] = config['DISPLAY']['FRAMEBUFFER']
@@ -317,101 +297,58 @@ else:
     if "SDL_VIDEODRIVER" in os.environ:
         del os.environ["SDL_VIDEODRIVER"]
 
-# We need a pygame display for info and events
 pygame.display.init()
 pygame.mixer.quit()
 pygame.font.init()
 
 if USE_NATIVE:
-    SURFACE_WIDTH = DISPLAY_WIDTH
-    SURFACE_HEIGHT = DISPLAY_HEIGHT
-    logger.info(f"Using native pygame resolution: {DISPLAY_WIDTH}x{DISPLAY_HEIGHT}")
+    SURFACE_WIDTH, SURFACE_HEIGHT = DISPLAY_WIDTH, DISPLAY_HEIGHT
 
 SCALE = float(DISPLAY_WIDTH / SURFACE_WIDTH)
-ZOOM = 1
-
+ZOOM = 1.0
 FPS = config['DISPLAY']['FPS']
 SHOW_FPS = config['DISPLAY']['SHOW_FPS']
 AA = config['DISPLAY']['AA']
 ANIMATION = config['DISPLAY']['ANIMATION']
 GRID_SIZE = config['DISPLAY']['GRID_SIZE']
 
-
+# Screen Scaling Logic
 if not USE_NATIVE:
-    # correction for 1:1 displays like hyperpixel4 square
-    if DISPLAY_WIDTH / DISPLAY_HEIGHT == 1:
-        logger.info(f'square display configuration detected')
-        square_width = int(DISPLAY_WIDTH / float(4 / 3))
+    if DISPLAY_WIDTH / DISPLAY_HEIGHT == 1: # Square
+        square_width = int(DISPLAY_WIDTH / (4/3))
         SCALE = float(square_width / SURFACE_WIDTH)
-
-        logger.info(f'scale and display correction caused by square display')
-        logger.info(f'DISPLAY_WIDTH: {square_width} new SCALE: {SCALE}')
-
-    # check if a landscape display is configured
-    if DISPLAY_WIDTH > DISPLAY_HEIGHT:
-        logger.info(f'landscape display configuration detected')
+    elif DISPLAY_WIDTH > DISPLAY_HEIGHT: # Landscape
         SCALE = float(DISPLAY_HEIGHT / SURFACE_HEIGHT)
 
-        logger.info(f'scale and display correction caused by landscape display')
-        logger.info(f'DISPLAY_HEIGHT: {DISPLAY_HEIGHT} new SCALE: {SCALE}')
-
-    # zoom the application surface rendering to display size scale
     if SCALE != 1:
         ZOOM = SCALE
-
         if DISPLAY_HEIGHT < SURFACE_HEIGHT:
-            logger.info('screen smaller as surface area - zooming smaller')
             SURFACE_HEIGHT = DISPLAY_HEIGHT
-            SURFACE_WIDTH = int(SURFACE_HEIGHT / (4 / 3))
-            logger.info(f'surface correction caused by small display')
-            if DISPLAY_WIDTH == DISPLAY_HEIGHT:
-                logger.info('small and square')
-                ZOOM = round(ZOOM, 2)
-            else:
-                ZOOM = round(ZOOM, 1)
-            logger.info(f'zoom correction caused by small display')
+            SURFACE_WIDTH = int(SURFACE_HEIGHT / (4/3))
+            ZOOM = round(ZOOM, 2) if DISPLAY_WIDTH == DISPLAY_HEIGHT else round(ZOOM, 1)
         else:
-            logger.info('screen bigger as surface area - zooming bigger')
-            SURFACE_WIDTH = int(240 * ZOOM)
-            SURFACE_HEIGHT = int(320 * ZOOM)
-            logger.info(f'surface correction caused by bigger display')
-
-        logger.info(f'SURFACE_WIDTH: {SURFACE_WIDTH} SURFACE_HEIGHT: {SURFACE_HEIGHT} ZOOM: {ZOOM}')
+            SURFACE_WIDTH, SURFACE_HEIGHT = int(240 * ZOOM), int(320 * ZOOM)
 
 FIT_SCREEN = (int((DISPLAY_WIDTH - SURFACE_WIDTH) / 2), int((DISPLAY_HEIGHT - SURFACE_HEIGHT) / 2))
 PORTRAIT_MODE = (SURFACE_HEIGHT > SURFACE_WIDTH)
 
+# --- 11. Final Display & Theme setup ---
 pygame.mouse.set_visible(config['DISPLAY']['MOUSE'])
 pygame.display.set_caption('WeatherPiTFT')
 
-# Pygame Window (Dummy on Pi, Visible on Mac)
 if config['ENV'] == 'Pi':
-    # In headless mode, we keep it at 1x1 to not interfere with Luma
     pygame.display.set_mode((1, 1))
 else:
     pygame.display.set_mode((DISPLAY_WIDTH, DISPLAY_HEIGHT))
     pygame.display.flip()
 
-    # Force SDL to attempt to grab input focus
-    pygame.event.set_grab(True)
-    pygame.event.set_grab(False)
-
 BACKGROUND = tuple(theme["COLOR"]["BACKGROUND"])
 MAIN_FONT_COLOR = tuple(theme["COLOR"]["MAIN_FONT"])
-BLACK = tuple(theme["COLOR"]["BLACK"])
-DARK_GRAY = tuple(theme["COLOR"]["DARK_GRAY"])
-WHITE = tuple(theme["COLOR"]["WHITE"])
-RED = tuple(theme["COLOR"]["RED"])
-GREEN = tuple(theme["COLOR"]["GREEN"])
-BLUE = tuple(theme["COLOR"]["BLUE"])
-LIGHT_BLUE = tuple((BLUE[0], 210, BLUE[2]))
-DARK_BLUE = tuple((BLUE[0], 100, 255))
-YELLOW = tuple(theme["COLOR"]["YELLOW"])
-ORANGE = tuple(theme["COLOR"]["ORANGE"])
-VIOLET = tuple(theme["COLOR"]["VIOLET"])
-COLOR_LIST = [BLUE, LIGHT_BLUE, DARK_BLUE]
+COLOR_LIST = [BLUE,
+              (BLUE[0], 210, BLUE[2]),
+              (BLUE[0], 100, 255)]
 
-# PIL Images instead of pygame surfaces
+# Buffers
 display_surf = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
 dynamic_surf = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), (0, 0, 0, 0))
 time_surf = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), (0, 0, 0, 0))
@@ -420,11 +357,7 @@ weather_surf = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
 
 clock = pygame.time.Clock()
 
-logger.info(f'display with {DISPLAY_WIDTH}px width and {DISPLAY_HEIGHT}px height is set to {FPS} FPS with AA {AA}')
-
-FONT_MEDIUM = theme["FONT"]["MEDIUM"]
-FONT_BOLD = theme["FONT"]["BOLD"]
-FONT_MONO = theme["FONT"]["MONO"]
+# --- 12. Fonts ---
 DATE_SIZE = int(theme["FONT"]["DATE_SIZE"] * ZOOM)
 CLOCK_SIZE = int(theme["FONT"]["CLOCK_SIZE"] * ZOOM)
 CLOCK_SIZE += 8 if not PORTRAIT_MODE else 0
@@ -432,32 +365,54 @@ SMALL_SIZE = int(theme["FONT"]["SMALL_SIZE"] * ZOOM)
 STD_SIZE = int(theme["FONT"]["STD_SIZE"] * ZOOM)
 BIG_SIZE = int(theme["FONT"]["BIG_SIZE"] * ZOOM)
 
-FONT_SMALL = ImageFont.truetype(FONT_PATH + FONT_MEDIUM, SMALL_SIZE)
-FONT_SMALL_BOLD = ImageFont.truetype(FONT_PATH + FONT_BOLD, SMALL_SIZE)
-FONT_STD = ImageFont.truetype(FONT_PATH + FONT_MEDIUM, STD_SIZE)
-FONT_STD_BOLD = ImageFont.truetype(FONT_PATH + FONT_BOLD, STD_SIZE)
-FONT_BIG = ImageFont.truetype(FONT_PATH + FONT_MEDIUM, BIG_SIZE)
-FONT_BIG_BOLD = ImageFont.truetype(FONT_PATH + FONT_BOLD, BIG_SIZE)
-DATE_FONT = ImageFont.truetype(FONT_PATH + FONT_BOLD, DATE_SIZE)
-CLOCK_FONT = ImageFont.truetype(FONT_PATH + FONT_MONO, CLOCK_SIZE)
+def get_font(name_key, font_size, bold=False):
+    font_name = theme["FONT"]["BOLD" if bold else "MEDIUM"]
+    if name_key == "MONO": font_name = theme["FONT"]["MONO"]
+    return ImageFont.truetype(FONT_PATH + font_name, font_size)
 
-WEATHERICON = 'unknown'
+FONT_SMALL = get_font("MEDIUM", SMALL_SIZE)
+FONT_SMALL_BOLD = get_font("BOLD", SMALL_SIZE, True)
+FONT_STD = get_font("MEDIUM", STD_SIZE)
+FONT_STD_BOLD = get_font("BOLD", STD_SIZE, True)
+FONT_BIG = get_font("MEDIUM", BIG_SIZE)
+FONT_BIG_BOLD = get_font("BOLD", BIG_SIZE, True)
+DATE_FONT = get_font("BOLD", DATE_SIZE, True)
+CLOCK_FONT = get_font("MONO", CLOCK_SIZE)
 
-FORECASTICON_DAY_1 = 'unknown'
-FORECASTICON_DAY_2 = 'unknown'
-FORECASTICON_DAY_3 = 'unknown'
 
-CONNECTION_ERROR = True
-REFRESH_ERROR = True
-PATH_ERROR = True
-PRECIPTYPE = 'NULL'
-PRECIPCOLOR = WHITE
+def quit_all():
+    if device:
+        try:
+            device.hide()
+            device.clear()
+        except Exception:
+            pass
 
-CONNECTION = False
-READING = False
-UPDATING = False
+    if config['ENV'] == 'Pi':
+        try:
+            os.system('setterm -cursor on > /dev/tty1')
+            if os.path.exists('/sys/class/graphics/fbcon/cursor_blink'):
+                os.system('echo 1 | sudo tee /sys/class/graphics/fbcon/cursor_blink > /dev/null')
+        except Exception:
+            pass
 
-JSON_DATA = {}
+    if PWM_PIN:
+        pwm.stop()
+        backlight_path = "/sys/class/backlight/soc:backlight/brightness"
+        if os.path.exists(backlight_path):
+            os.system(f"echo 1 | sudo tee {backlight_path}")
+
+    pygame.display.quit()
+    pygame.quit()
+
+    global THREADS
+
+    for thread in THREADS:
+        logger.info(f'Thread killed {thread}')
+        thread.cancel()
+        thread.join()
+
+    sys.exit()
 
 
 def image_factory(image_path):
@@ -759,10 +714,10 @@ class Update(object):
     @staticmethod
     def update_json():
 
-        if PWM:
+        if PWM_PIN:
             brightness = get_brightness()
             pwm.change_duty_cycle(brightness)
-            logger.info(f'set brightness: {brightness}, pwm configured: {PWM}')
+            logger.info(f'set brightness: {brightness}, pwm configured: {PWM_PIN}')
 
         global THREADS, CONNECTION_ERROR, CONNECTION
 
