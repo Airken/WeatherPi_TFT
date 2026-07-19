@@ -218,10 +218,8 @@ sudo reboot
 
 while your Pi reboots grep your API key ...
 
-### get an api key from weatherbit.io
-
-* go to [weatherbit.io](https://www.weatherbit.io/)
-* and register to get an API key
+### Weather Data Source
+WeatherPiTFT uses the free [Open-Meteo API](https://open-meteo.com/). No registration or API key is required.
 
 ### add API key and other options to the config file
 
@@ -266,14 +264,18 @@ otherwise set it to `false`
 * `SHOW_API_STATS` show how many API calls are left over (resets every midnight UTC)
 * `MOUSE` enable/disable mouse pointer - needed for local development, better leave it disabled
 
-#### configure weatherbit.io settings
+#### configure Open-Meteo settings
 
-* replace `xxxxxxxxxxxxxxxxxxxxxxxxx` in  `"WEATHERBIT_IO_KEY": "xxxxxxxxxxxxxxxxxxxxxxxxx"` with your own API key
-* replace `en` in `"WEATHERBIT_LANGUAGE": "en"` with your preferred language
-* replace `de` in `"WEATHERBIT_COUNTRY": "de"` with your country
-* replace `10178` in `"WEATHERBIT_POSTALCODE": 10178` with your zip code / postal code (this example-location zip code 
-is from berlin city, germany)
-* for language-support, units, etc please refer to -> **[weatherbit API Docs](https://www.weatherbit.io/api)**
+WeatherPiTFT now uses [Open-Meteo](https://open-meteo.com/), which is free for non-commercial use and does not require an API key.
+
+* set your `"LATITUDE"`, `"LONGITUDE"` and `"CITY_NAME"` in `config.json`
+* example for Berlin:
+```json
+  "LATITUDE": 52.52,
+  "LONGITUDE": 13.41,
+  "CITY_NAME": "Berlin",
+```
+* `SHOW_API_STATS` will show "Unlimited" since Open-Meteo has no key-based limits.
 
 #### localise hardcoded strings and ISO settings
 ```
@@ -287,9 +289,7 @@ is from berlin city, germany)
 ```
 * change `"ISO"` and `"METRIC"` according to your needs
 * `"METRIC": true` will get all weather data units as metric system, change to `false` if you prefer imperial styled units
-    * `°C` will be `°F` and `km/h` will be `mph 
-    * will also change the request parameter `untis` for the api request 
-    (see [weatherbit API Docs](https://www.weatherbit.io/api) for more details)
+    * `°C` will be `°F` and `km/h` will be `mph`
 
 #### timer options
 ```
@@ -298,7 +298,7 @@ is from berlin city, germany)
     "RELOAD": 30
   },
 ```
-* the `UPDATE` timer defines how often the API will be called in seconds - 7min will give you enough API calls over the day
+* the `UPDATE` timer defines how often the API will be called in seconds.
 * `RELOAD` defines who often the information on the display will be updated 
 
 ### theme file and theme options
@@ -412,7 +412,7 @@ sudo update-rc.d PiButtons defaults
 
 * [squix78](https://github.com/squix78) for his [esp8266 weather station color](https://github.com/squix78/esp8266-weather-station-color) which inspired me to make it in python for a raspberry and another weather api
 * [adafruit](https://github.com/adafruit) for [hardware](https://www.adafruit.com/) and [tutorials](https://learn.adafruit.com/)
-* [weatherbit.io](https://www.weatherbit.io/) for weather api and [documentation](https://www.weatherbit.io/api)
+* [Open-Meteo](https://open-meteo.com/) for weather api and [documentation](https://open-meteo.com/en/docs)
 * weather icons: [@erikflowers](https://github.com/erikflowers) [weather-icons](https://github.com/erikflowers/weather-icons), making them colorful was my work
 * statusbar icons: [google](https://github.com/google) [material-design-icons](https://github.com/google/material-design-icons)
 * default font: [google - roboto](https://fonts.google.com/)

@@ -103,18 +103,57 @@ ORANGE = tuple(theme["COLOR"]["ORANGE"])
 VIOLET = tuple(theme["COLOR"]["VIOLET"])
 
 # --- 4. API & Locale Settings ---
-SERVER = config['WEATHERBIT_URL']
 HEADERS = {}
-WEATHERBIT_COUNTRY = config['WEATHERBIT_COUNTRY']
-WEATHERBIT_LANG = config['WEATHERBIT_LANGUAGE']
-WEATHERBIT_POSTALCODE = config['WEATHERBIT_POSTALCODE']
-WEATHERBIT_CITYID = config['WEATHERBIT_CITYID']
-WEATHERBIT_HOURS = config['WEATHERBIT_HOURS']
-WEATHERBIT_DAYS = config['WEATHERBIT_DAYS']
 METRIC = config['LOCALE']['METRIC']
-WEATHERBIT_IO_KEY = config.get('WEATHERBIT_IO_KEY', '')
+
+# Open-Meteo WMO Code Mapping
+# Mapping WMO codes to existing icon codes and descriptions
+# https://open-meteo.com/en/docs
+WMO_MAPPING = {
+    0: ("c01", "Clear sky"),
+    1: ("c02", "Mainly clear"),
+    2: ("c03", "Partly cloudy"),
+    3: ("c04", "Overcast"),
+    45: ("a05", "Fog"),
+    48: ("a06", "Depositing rime fog"),
+    51: ("d01", "Light drizzle"),
+    53: ("d02", "Moderate drizzle"),
+    55: ("d03", "Dense drizzle"),
+    56: ("d01", "Light freezing drizzle"),
+    57: ("d03", "Dense freezing drizzle"),
+    61: ("r01", "Slight rain"),
+    63: ("r02", "Moderate rain"),
+    65: ("r03", "Heavy rain"),
+    66: ("r04", "Light freezing rain"),
+    67: ("r06", "Heavy freezing rain"),
+    71: ("s01", "Slight snow fall"),
+    73: ("s02", "Moderate snow fall"),
+    75: ("s03", "Heavy snow fall"),
+    77: ("s06", "Snow grains"),
+    80: ("r04", "Slight rain showers"),
+    81: ("r05", "Moderate rain showers"),
+    82: ("r06", "Violent rain showers"),
+    85: ("s04", "Slight snow showers"),
+    86: ("s05", "Heavy snow showers"),
+    95: ("t01", "Thunderstorm"),
+    96: ("t04", "Thunderstorm with slight hail"),
+    99: ("t05", "Thunderstorm with heavy hail"),
+}
 
 locale.setlocale(locale.LC_ALL, (config['LOCALE']['ISO'], 'UTF-8'))
+
+def degree_to_cardinal(d):
+    dirs = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW']
+    ix = int((d + 11.25) / 22.5)
+    return dirs[ix % 16]
+
+def iso_to_timestamp(iso_str):
+    # Open-Meteo returns '2023-10-27T07:44'
+    try:
+        dt = datetime.datetime.fromisoformat(iso_str)
+        return int(dt.timestamp())
+    except Exception:
+        return 0
 
 # --- 5. Global State Trackers ---
 THREADS = []
@@ -261,16 +300,10 @@ class RawInputHandler(threading.Thread):
 # --- 6. Environment Specific Setup ---
 try:
     if config['ENV'] == 'DEV':
-        SERVER = config['MOCKSERVER_URL']
-        WEATHERBIT_IO_KEY = config['WEATHERBIT_DEV_KEY']
         HEADERS = {'X-Api-Key': f'{config["MOCKSERVER_API_KEY"]}'}
-
-    elif config['ENV'] == 'STAGE':
-        WEATHERBIT_IO_KEY = config['WEATHERBIT_DEV_KEY']
 
     elif config['ENV'] == 'Pi':
         LOG_PATH = '/mnt/ramdisk/'
-        WEATHERBIT_IO_KEY = config['WEATHERBIT_IO_KEY']
 
         # Initialize luma.core linux_framebuffer device
         fb_device = config['DISPLAY']['FRAMEBUFFER'] or "/dev/fb1"
@@ -791,6 +824,52 @@ def centered(size):
 class Update(object):
 
     @staticmethod
+    def transform_om_data(om_data):
+        current = om_data['current']
+        daily = om_data['daily']
+
+        icon_code, description = WMO_MAPPING.get(current['weather_code'], ("unknown", "Unknown"))
+        suffix = "d" if current['is_day'] else "n"
+
+        transformed = {
+            'current': {
+                'data': [{
+                    'city_name': config['CITY_NAME'],
+                    'temp': current['temperature_2m'],
+                    'rh': current['relative_humidity_2m'],
+                    'app_temp': current['apparent_temperature'],
+                    'wind_spd': current['wind_speed_10m'],
+                    'wind_cdir': degree_to_cardinal(current['wind_direction_10m']),
+                    'weather': {
+                        'icon': f"{icon_code}{suffix}",
+                        'description': description
+                    }
+                }]
+            },
+            'daily': {
+                'data': []
+            },
+            'stats': {'calls_remaining': 'Unlimited'}
+        }
+
+        for i in range(len(daily['time'])):
+            d_icon, _ = WMO_MAPPING.get(daily['weather_code'][i], ("unknown", "Unknown"))
+            transformed['daily']['data'].append({
+                'datetime': daily['time'][i],
+                'low_temp': daily['temperature_2m_min'][i],
+                'high_temp': daily['temperature_2m_max'][i],
+                'sunrise_ts': iso_to_timestamp(daily['sunrise'][i]),
+                'sunset_ts': iso_to_timestamp(daily['sunset'][i]),
+                'pop': daily['precipitation_probability_max'][i],
+                'precip': daily['precipitation_sum'][i],
+                'snow': daily['snowfall_sum'][i],
+                'weather': {
+                    'icon': f"{d_icon}d"
+                }
+            })
+        return transformed
+
+    @staticmethod
     def update_json():
 
         if PWM_PIN:
@@ -801,77 +880,45 @@ class Update(object):
         global THREADS, CONNECTION_ERROR, CONNECTION
 
         thread = threading.Timer(config["TIMER"]["UPDATE"], Update.update_json)
-
         thread.start()
-
         THREADS.append(thread)
 
         CONNECTION = pygame.time.get_ticks() + 1500  # 1.5 seconds
 
-        if config.get('ENV') == 'Sim':
-            logger.info("API Updates are DISABLED in Sim mode. Using local JSON data.")
-            return
-
         try:
-
-            current_endpoint = f'{SERVER}/current'
-            daily_endpoint = f'{SERVER}/forecast/daily'
-            stats_endpoint = f'{SERVER}/subscription/usage'
-            units = 'M' if METRIC else 'I'
-
-            logger.info(f'connecting to server: {SERVER}')
-
-            if WEATHERBIT_CITYID:
-                options = str(f'&city_id={WEATHERBIT_CITYID}'
-                              f'&lang={WEATHERBIT_LANG}'
-                              f'&units={units}')
-            else:
-                options = str(f'&postal_code={WEATHERBIT_POSTALCODE}'
-                              f'&country={WEATHERBIT_COUNTRY}'
-                              f'&lang={WEATHERBIT_LANG}'
-                              f'&units={units}')
-
-
-            current_request_url = str(f'{current_endpoint}?key={WEATHERBIT_IO_KEY}{options}')
-            daily_request_url = str(f'{daily_endpoint}?key={WEATHERBIT_IO_KEY}{options}&days={WEATHERBIT_DAYS}')
-            stats_request_url = str(f'{stats_endpoint}?key={WEATHERBIT_IO_KEY}')
-
-            current_data = requests.get(current_request_url, headers=HEADERS).json()
-            daily_data = requests.get(daily_request_url, headers=HEADERS).json()
-            stats_data = requests.get(stats_request_url, headers=HEADERS).json()
-
-            # Validation: Only save if we got actual data, not an error message
-            # WeatherBit error responses often have a 'status_code' or 'error' key
-            if 'error' in current_data or 'error' in daily_data:
-                err_msg = current_data.get('error') or daily_data.get('error')
-                raise ValueError(f"API Error Response: {err_msg}")
-
-            if 'data' not in current_data or 'data' not in daily_data:
-                raise ValueError("API Response missing 'data' key (likely rate limited or invalid key)")
-
-            data = {
-                'current': current_data,
-                'daily': daily_data,
-                'stats': stats_data
+            url = "https://api.open-meteo.com/v1/forecast"
+            params = {
+                "latitude": config['LATITUDE'],
+                "longitude": config['LONGITUDE'],
+                "current": "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m",
+                "daily": "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max,precipitation_sum,snowfall_sum",
+                "timezone": "auto",
+                "wind_speed_unit": "kmh" if METRIC else "mph",
+                "precipitation_unit": "mm",
+                "temperature_unit": "celsius" if METRIC else "fahrenheit"
             }
 
+            logger.info(f'connecting to server: {url}')
+            response = requests.get(url, params=params, headers=HEADERS)
+            om_data = response.json()
+
+            if "error" in om_data:
+                raise ValueError(f"API Error: {om_data.get('reason')}")
+
+            transformed = Update.transform_om_data(om_data)
+
             with open(LOG_PATH + 'latest_weather.json', 'w+') as outputfile:
-                json.dump(data, outputfile, indent=2, sort_keys=True)
+                json.dump(transformed, outputfile, indent=2, sort_keys=True)
 
             logger.info('json file saved')
-
             CONNECTION_ERROR = False
 
-        except (requests.HTTPError, requests.ConnectionError, json.JSONDecodeError, ValueError) as update_ex:
-
+        except (requests.HTTPError, requests.ConnectionError, json.JSONDecodeError, ValueError, KeyError) as update_ex:
             CONNECTION_ERROR = True
-
             logger.warning(f'Update ERROR (keeping last valid data): {update_ex}')
 
         except Exception as e:
-
             CONNECTION_ERROR = True
-
             logger.error(f'Unexpected ERROR in update_json: {e}')
 
     @staticmethod
@@ -1153,6 +1200,7 @@ class Update(object):
         DrawString(draw, local_ip, FONT_SMALL_BOLD, MAIN_FONT_COLOR, STATUS_AXIS_Y).center(1, 0)
 
         if config["DISPLAY"]["SHOW_API_STATS"]:
+            stats_data = JSON_DATA.get('stats', {'calls_remaining': 'N/A'})
             DrawString(draw, str(stats_data['calls_remaining']), FONT_SMALL_BOLD, BLUE, STATUS_AXIS_Y).left()
 
         weather_surf = new_img
@@ -1167,6 +1215,31 @@ class Update(object):
 
     @staticmethod
     def run():
+        # First-time fetch synchronously to ensure we have data immediately
+        url = "https://api.open-meteo.com/v1/forecast"
+        params = {
+            "latitude": config['LATITUDE'],
+            "longitude": config['LONGITUDE'],
+            "current": "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m",
+            "daily": "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max,precipitation_sum,snowfall_sum",
+            "timezone": "auto",
+            "wind_speed_unit": "kmh" if METRIC else "mph",
+            "precipitation_unit": "mm",
+            "temperature_unit": "celsius" if METRIC else "fahrenheit"
+        }
+
+        try:
+            logger.info(f'Initial synchronous fetch from: {url}')
+            response = requests.get(url, params=params, headers=HEADERS, timeout=10)
+            om_data = response.json()
+            if "error" not in om_data:
+                transformed = Update.transform_om_data(om_data)
+                with open(LOG_PATH + 'latest_weather.json', 'w+') as outputfile:
+                    json.dump(transformed, outputfile, indent=2, sort_keys=True)
+                logger.info('Initial json file saved')
+        except Exception as e:
+            logger.warning(f"Initial fetch failed: {e}")
+
         Update.update_json()
         Update.read_json()
 
