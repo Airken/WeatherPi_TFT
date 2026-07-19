@@ -271,16 +271,26 @@ def switch_monitor_input(index):
         return
 
     global LAST_INPUT_INDEX, SWITCHING_INPUT
+    input_info = MONITOR_INPUTS[index]
 
-    # Don't switch if we are already on this input
-    if index == LAST_INPUT_INDEX:
-        logger.info(f"Already on {MONITOR_INPUTS[index]['name']}, skipping switch.")
-        return
+    # 1. Check physical state first to see if we really need to switch
+    try:
+        # Use short-timeout query to avoid hanging if monitor is busy
+        result = subprocess.run(['ddcutil', 'getvcp', '60', '-t'], capture_output=True, text=True, check=False)
+        if result.returncode == 0:
+            val_str = result.stdout.split()[-1]
+            val = int(val_str[1:], 16) if val_str.startswith('x') else int(val_str)
+            if val == input_info['value']:
+                logger.info(f"Monitor is physically already on {input_info['name']}. Updating state and skipping.")
+                LAST_INPUT_INDEX = index
+                return
+    except Exception as e:
+        logger.warning(f"Could not check physical input state: {e}")
 
+    # 2. Proceed with switch if needed
     SWITCHING_INPUT = True
     Update.create_surface() # Show "Switching..." UI
 
-    input_info = MONITOR_INPUTS[index]
     logger.info(f"Switching monitor input to {input_info['name']} (Value: {input_info['value']})")
 
     try:
@@ -1074,19 +1084,19 @@ class Update(object):
         if not JSON_DATA: return
 
         global weather_surf, UPDATING, weather_dirty
-# Handle Dynamic Theme Switching
-if config.get('DYNAMIC_THEME'):
-    try:
-        daily = JSON_DATA['daily']['data'][0]
-        now = time.time()
-        is_day = daily['sunrise_ts'] <= now <= daily['sunset_ts']
-        new_theme = config['DAY_THEME'] if is_day else config['NIGHT_THEME']
-        load_theme(new_theme)
-    except (KeyError, IndexError, TypeError):
-        pass
 
-new_img = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
+        # Handle Dynamic Theme Switching
+        if config.get('DYNAMIC_THEME'):
+            try:
+                daily = JSON_DATA['daily']['data'][0]
+                now = time.time()
+                is_day = daily['sunrise_ts'] <= now <= daily['sunset_ts']
+                new_theme = config['DAY_THEME'] if is_day else config['NIGHT_THEME']
+                load_theme(new_theme)
+            except (KeyError, IndexError, TypeError):
+                pass
 
+        new_img = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
         draw = ImageDraw.Draw(new_img)
 
         if GRID_SIZE: draw_grid(new_img)
