@@ -1514,10 +1514,20 @@ def loop():
 
     swipe_start_pos = None
     swipe_start_time = 0
-    SWIPE_THRESHOLD = 50
+
+    # Idle timer for Panel 1
+    last_interaction_time = pygame.time.get_ticks()
 
     while running:
+        # Check idle timeout (60 seconds)
+        if CURRENT_PANEL != 0:
+            if pygame.time.get_ticks() - last_interaction_time > 60000:
+                logger.info("Panel idle timeout reached. Switching back to Weather Panel.")
+                CURRENT_PANEL = 0
+                Update.create_surface()
+
         any_dirty = False
+
 
         # 1. Update Weather Layer (if dirty)
         if weather_dirty:
@@ -1593,6 +1603,7 @@ def loop():
                 pass
 
             elif event.type == pygame.MOUSEMOTION:
+                last_interaction_time = pygame.time.get_ticks()
                 if CURRENT_PANEL == 1:
                     sy = (event.pos[1] - FIT_SCREEN[1])
                     new_hover = None
@@ -1612,12 +1623,14 @@ def loop():
                         Update.create_surface()
 
             elif event.type == pygame.MOUSEBUTTONDOWN:
+                last_interaction_time = pygame.time.get_ticks()
                 logger.info(f"Pygame received MOUSEBUTTONDOWN: button={event.button}, pos={event.pos}")
                 swipe_start_pos = event.pos
                 swipe_start_time = pygame.time.get_ticks()
                 draw_event()
 
             elif event.type == pygame.MOUSEBUTTONUP:
+                last_interaction_time = pygame.time.get_ticks()
                 logger.info(f"Pygame received MOUSEBUTTONUP: button={event.button}, pos={event.pos}")
                 if swipe_start_pos:
                     duration = pygame.time.get_ticks() - swipe_start_time
@@ -1666,6 +1679,7 @@ def loop():
                     swipe_start_pos = None
 
             elif event.type == pygame.KEYDOWN:
+                last_interaction_time = pygame.time.get_ticks()
 
                 if event.key == pygame.K_ESCAPE:
 
