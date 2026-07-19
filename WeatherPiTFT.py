@@ -844,41 +844,70 @@ def centered(size):
 class Update(object):
 
     @staticmethod
+    def fetch_hybrid_data():
+        """Fetches data from OWM and Open-Meteo and returns fused results."""
+        # 1. Fetch Current Weather from OpenWeatherMap (Nowcasting)
+        owm_key = config.get('OPENWEATHERMAP_API_KEY')
+        owm_data = None
+        if owm_key and owm_key != "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx":
+            owm_url = "https://api.openweathermap.org/data/2.5/weather"
+            owm_params = {
+                "lat": config['LATITUDE'], "lon": config['LONGITUDE'],
+                "appid": owm_key, "units": "metric" if METRIC else "imperial"
+            }
+            logger.info(f'fetching current weather from OWM: {owm_url}')
+            try:
+                owm_res = requests.get(owm_url, params=owm_params, timeout=10)
+                if owm_res.status_code == 200:
+                    owm_data = owm_res.json()
+                else:
+                    logger.warning(f"OWM Fetch Failed ({owm_res.status_code}): {owm_res.text}")
+            except Exception as e:
+                logger.warning(f"OWM Request Error: {e}")
+
+        # 2. Fetch Forecast from Open-Meteo (High-Accuracy Forecast)
+        om_url = "https://api.open-meteo.com/v1/forecast"
+        om_params = {
+            "latitude": config['LATITUDE'], "longitude": config['LONGITUDE'],
+            "current": "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m",
+            "daily": "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max,precipitation_sum,snowfall_sum",
+            "timezone": "auto", "models": config.get('OPEN_METEO_MODELS', 'best_match'),
+            "wind_speed_unit": "kmh" if METRIC else "mph", "precipitation_unit": "mm",
+            "temperature_unit": "celsius" if METRIC else "fahrenheit"
+        }
+
+        logger.info(f'fetching forecast from Open-Meteo: {om_url}')
+        om_res = requests.get(om_url, params=om_params, headers=HEADERS, timeout=10)
+        om_data = om_res.json()
+
+        if "error" in om_data:
+            raise ValueError(f"Open-Meteo Error: {om_data.get('reason')}")
+
+        return Update.transform_hybrid_data(om_data, owm_data)
+
+    @staticmethod
     def transform_hybrid_data(om_data, owm_data=None):
+        """Fuses raw API responses into the application's internal format."""
         current = om_data['current']
         daily = om_data['daily']
 
-        # Default from Open-Meteo
+        # Default current conditions from Open-Meteo
         icon_code, description = WMO_MAPPING.get(current['weather_code'], ("unknown", "Unknown"))
         suffix = "d" if current['is_day'] else "n"
 
         city_name = config['CITY_NAME']
-        temp = current['temperature_2m']
-        rh = current['relative_humidity_2m']
-        app_temp = current['apparent_temperature']
-        wind_spd = current['wind_speed_10m']
-        wind_cdir = degree_to_cardinal(current['wind_direction_10m'])
-        icon = f"{icon_code}{suffix}"
+        temp, rh, app_temp = current['temperature_2m'], current['relative_humidity_2m'], current['apparent_temperature']
+        wind_spd, wind_cdir = current['wind_speed_10m'], degree_to_cardinal(current['wind_direction_10m'])
+        icon, current_precip = f"{icon_code}{suffix}", 0
 
-        # Override with OpenWeatherMap for "Nowcasting" if available
-        current_precip = 0
+        # Override with OWM Nowcasting if available
         if owm_data:
             logger.info("Fusing OWM data for current conditions")
             city_name = owm_data.get('name', city_name)
-            temp = owm_data['main'].get('temp', temp)
-            rh = owm_data['main'].get('humidity', rh)
-            app_temp = owm_data['main'].get('feels_like', app_temp)
-            wind_spd = owm_data['wind'].get('speed', wind_spd)
-            # Convert wind speed to km/h if metric (OWM returns m/s for metric)
-            if METRIC:
-                wind_spd = wind_spd * 3.6
+            temp, rh, app_temp = owm_data['main'].get('temp', temp), owm_data['main'].get('humidity', rh), owm_data['main'].get('feels_like', app_temp)
+            wind_spd = owm_data['wind'].get('speed', wind_spd) * (3.6 if METRIC else 1.0)
             wind_cdir = degree_to_cardinal(owm_data['wind'].get('deg', 0))
-
-            # Current precipitation from OWM
-            if 'rain' in owm_data:
-                current_precip = owm_data['rain'].get('1h', 0)
-            elif 'snow' in owm_data:
-                current_precip = owm_data['snow'].get('1h', 0)
+            current_precip = owm_data.get('rain', {}).get('1h', 0) or owm_data.get('snow', {}).get('1h', 0)
 
             main_weather = owm_data['weather'][0]['main']
             owm_icon_info = OWM_MAPPING.get(main_weather, ("unknown", main_weather))
@@ -888,22 +917,12 @@ class Update(object):
         transformed = {
             'current': {
                 'data': [{
-                    'city_name': city_name,
-                    'temp': temp,
-                    'rh': rh,
-                    'app_temp': app_temp,
-                    'wind_spd': wind_spd,
-                    'wind_cdir': wind_cdir,
-                    'precip': current_precip,
-                    'weather': {
-                        'icon': icon,
-                        'description': description
-                    }
+                    'city_name': city_name, 'temp': temp, 'rh': rh, 'app_temp': app_temp,
+                    'wind_spd': wind_spd, 'wind_cdir': wind_cdir, 'precip': current_precip,
+                    'weather': {'icon': icon, 'description': description}
                 }]
             },
-            'daily': {
-                'data': []
-            },
+            'daily': {'data': []},
             'stats': {'calls_remaining': 'Unlimited'}
         }
 
@@ -911,134 +930,61 @@ class Update(object):
             d_icon, _ = WMO_MAPPING.get(daily['weather_code'][i], ("unknown", "Unknown"))
             transformed['daily']['data'].append({
                 'datetime': daily['time'][i],
-                'low_temp': daily['temperature_2m_min'][i],
-                'high_temp': daily['temperature_2m_max'][i],
-                'sunrise_ts': iso_to_timestamp(daily['sunrise'][i]),
-                'sunset_ts': iso_to_timestamp(daily['sunset'][i]),
-                'pop': daily['precipitation_probability_max'][i],
-                'precip': daily['precipitation_sum'][i],
-                'snow': daily['snowfall_sum'][i],
-                'weather': {
-                    'icon': f"{d_icon}d"
-                }
+                'low_temp': daily['temperature_2m_min'][i], 'high_temp': daily['temperature_2m_max'][i],
+                'sunrise_ts': iso_to_timestamp(daily['sunrise'][i]), 'sunset_ts': iso_to_timestamp(daily['sunset'][i]),
+                'pop': daily['precipitation_probability_max'][i], 'precip': daily['precipitation_sum'][i],
+                'snow': daily['snowfall_sum'][i], 'weather': {'icon': f"{d_icon}d"}
             })
         return transformed
 
     @staticmethod
     def update_json():
-
+        """Timer-based background weather update."""
         if PWM_PIN:
-            brightness = get_brightness()
-            pwm.change_duty_cycle(brightness)
-            logger.info(f'set brightness: {brightness}, pwm configured: {PWM_PIN}')
+            pwm.change_duty_cycle(get_brightness())
 
         global THREADS, CONNECTION_ERROR, CONNECTION
-
         thread = threading.Timer(config["TIMER"]["UPDATE"], Update.update_json)
         thread.start()
         THREADS.append(thread)
 
-        CONNECTION = pygame.time.get_ticks() + 1500  # 1.5 seconds
+        CONNECTION = pygame.time.get_ticks() + 1500
 
         try:
-            # 1. Fetch Current Weather from OpenWeatherMap
-            owm_key = config.get('OPENWEATHERMAP_API_KEY')
-            owm_data = None
-            if owm_key and owm_key != "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx":
-                owm_url = "https://api.openweathermap.org/data/2.5/weather"
-                owm_params = {
-                    "lat": config['LATITUDE'],
-                    "lon": config['LONGITUDE'],
-                    "appid": owm_key,
-                    "units": "metric" if METRIC else "imperial"
-                }
-                logger.info(f'fetching current weather from OWM: {owm_url}')
-                owm_res = requests.get(owm_url, params=owm_params, timeout=10)
-                if owm_res.status_code == 200:
-                    owm_data = owm_res.json()
-                else:
-                    logger.warning(f"OWM Fetch Failed ({owm_res.status_code}): {owm_res.text}")
-
-            # 2. Fetch Forecast from Open-Meteo
-            om_url = "https://api.open-meteo.com/v1/forecast"
-            om_params = {
-                "latitude": config['LATITUDE'],
-                "longitude": config['LONGITUDE'],
-                "current": "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m",
-                "daily": "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max,precipitation_sum,snowfall_sum",
-                "timezone": "auto",
-                "models": config.get('OPEN_METEO_MODELS', 'best_match'),
-                "wind_speed_unit": "kmh" if METRIC else "mph",
-                "precipitation_unit": "mm",
-                "temperature_unit": "celsius" if METRIC else "fahrenheit"
-            }
-
-            logger.info(f'fetching forecast from Open-Meteo: {om_url}')
-            om_res = requests.get(om_url, params=om_params, headers=HEADERS, timeout=10)
-            om_data = om_res.json()
-
-            if "error" in om_data:
-                raise ValueError(f"Open-Meteo Error: {om_data.get('reason')}")
-
-            # 3. Fuse Data
-            transformed = Update.transform_hybrid_data(om_data, owm_data)
-
-            with open(LOG_PATH + 'latest_weather.json', 'w+') as outputfile:
-                json.dump(transformed, outputfile, indent=2, sort_keys=True)
-
-            logger.info('json file saved')
+            transformed = Update.fetch_hybrid_data()
+            with open(LOG_PATH + 'latest_weather.json', 'w+') as f:
+                json.dump(transformed, f, indent=2, sort_keys=True)
+            logger.info('Weather update successful, json saved.')
             CONNECTION_ERROR = False
-
-        except (requests.HTTPError, requests.ConnectionError, json.JSONDecodeError, ValueError, KeyError) as update_ex:
-            CONNECTION_ERROR = True
-            logger.warning(f'Update ERROR (keeping last valid data): {update_ex}')
-
         except Exception as e:
             CONNECTION_ERROR = True
-            logger.error(f'Unexpected ERROR in update_json: {e}')
+            logger.error(f'Update failed: {e}')
 
     @staticmethod
     def read_json():
-
+        """Timer-based background JSON reload."""
         global THREADS, JSON_DATA, REFRESH_ERROR, READING
-
         thread = threading.Timer(config["TIMER"]["RELOAD"], Update.read_json)
-
         thread.start()
-
         THREADS.append(thread)
 
-        READING = pygame.time.get_ticks() + 1500  # 1.5 seconds
+        READING = pygame.time.get_ticks() + 1500
 
         try:
-
             with open(LOG_PATH + 'latest_weather.json', 'r') as f:
-                data = f.read()
-
-            new_json_data = json.loads(data)
-
-            # Simple validation check for required structure
-            if not isinstance(new_json_data, dict) or 'current' not in new_json_data or 'daily' not in new_json_data:
-                raise ValueError("JSON data missing required 'current' or 'daily' keys")
-
-            logger.info('json file read by module')
-            JSON_DATA = new_json_data
+                JSON_DATA = json.load(f)
             REFRESH_ERROR = False
-
         except (IOError, json.JSONDecodeError, ValueError, KeyError) as read_ex:
-
             REFRESH_ERROR = True
-            logger.warning(f'ERROR - reading or validating weather json: {read_ex}')
+            logger.warning(f'Read failed: {read_ex}')
 
         # Initialize monitor input state if not yet known
         global LAST_INPUT_INDEX
         if LAST_INPUT_INDEX is None:
             try:
-                # Get current input value (VCP 60)
                 result = subprocess.run(['ddcutil', 'getvcp', '60', '-t'], capture_output=True, text=True, check=False)
                 if result.returncode == 0:
                     val_str = result.stdout.split()[-1]
-                    # Convert hex (x11) or dec to int
                     val = int(val_str[1:], 16) if val_str.startswith('x') else int(val_str)
                     for i, inp in enumerate(MONITOR_INPUTS):
                         if inp['value'] == val:
@@ -1052,94 +998,68 @@ class Update(object):
 
     @staticmethod
     def icon_path():
-
+        """Updates the current weather icon based on loaded JSON data."""
         global WEATHERICON, UPDATING
-
-        if not JSON_DATA:
-            return
-
-        icon_extension = '.png'
+        if not JSON_DATA: return
 
         try:
             icon = JSON_DATA['current']['data'][0]['weather']['icon']
         except (KeyError, IndexError):
-            logger.warning("Could not find icon in JSON_DATA")
             icon = 'unknown'
 
-        if os.path.isfile(ICON_PATH + icon + icon_extension):
+        if os.path.isfile(ICON_PATH + icon + '.png'):
             WEATHERICON = icon
         else:
-            logger.warning(f'Icon not found: {icon}')
             WEATHERICON = 'unknown'
 
         global PATH_ERROR
         PATH_ERROR = (WEATHERICON == 'unknown')
-
         Update.get_precip_type()
 
     @staticmethod
     def get_precip_type():
-
+        """Determines active or forecasted precipitation type for UI status display."""
         global JSON_DATA, PRECIPCOLOR, PRECIPTYPE
-
-        if not JSON_DATA:
-            return
+        if not JSON_DATA: return
 
         try:
-            # First, check for current "Nowcasting" precipitation
-            current_precip = float(JSON_DATA['current']['data'][0].get('precip', 0))
-            pop = int(JSON_DATA['daily']['data'][0]['pop'])
-            daily_rain = float(JSON_DATA['daily']['data'][0]['precip'])
-            daily_snow = float(JSON_DATA['daily']['data'][0]['snow'])
+            curr = JSON_DATA['current']['data'][0]
+            daily = JSON_DATA['daily']['data'][0]
+            current_precip = float(curr.get('precip', 0))
+            pop, daily_rain, daily_snow = int(daily['pop']), float(daily['precip']), float(daily['snow'])
 
-            # If OWM says it's currently raining/snowing, use that
             if current_precip > 0:
-                # Determine type from daily trend (usually if it's warm enough, it's rain)
-                if daily_rain >= daily_snow:
-                    PRECIPTYPE = config['LOCALE']['RAIN_STR']
-                    PRECIPCOLOR = BLUE
-                else:
-                    PRECIPTYPE = config['LOCALE']['SNOW_STR']
-                    PRECIPCOLOR = WHITE
+                is_rain = daily_rain >= daily_snow
+                PRECIPTYPE = config['LOCALE']['RAIN_STR' if is_rain else 'SNOW_STR']
+                PRECIPCOLOR = BLUE if is_rain else WHITE
                 logger.info(f'Nowcasting active precip: {current_precip}mm')
                 Update.create_surface()
                 return
 
-            # Fallback to daily probability
             if pop == 0:
-                PRECIPTYPE = config['LOCALE']['PRECIP_STR']
-                PRECIPCOLOR = GREEN
+                PRECIPTYPE, PRECIPCOLOR = config['LOCALE']['PRECIP_STR'], GREEN
             else:
-                if pop > 0 and daily_rain > daily_snow:
-                    PRECIPTYPE = config['LOCALE']['RAIN_STR']
-                    PRECIPCOLOR = BLUE
-                elif pop > 0 and daily_snow > daily_rain:
-                    PRECIPTYPE = config['LOCALE']['SNOW_STR']
-                    PRECIPCOLOR = WHITE
+                is_rain = daily_rain > daily_snow
+                PRECIPTYPE = config['LOCALE']['RAIN_STR' if is_rain else 'SNOW_STR']
+                PRECIPCOLOR = BLUE if is_rain else WHITE
         except (KeyError, IndexError, TypeError):
-            logger.warning("Could not find precipitation data in JSON_DATA")
-            PRECIPTYPE = config['LOCALE']['PRECIP_STR']
-            PRECIPCOLOR = GREEN
+            PRECIPTYPE, PRECIPCOLOR = config['LOCALE']['PRECIP_STR'], GREEN
 
-        logger.info(f'update PRECIPPOP to: {pop if "pop" in locals() else 0} %')
         logger.info(f'update PRECIPTYPE to: {PRECIPTYPE}')
-        logger.info(f'update PRECIPCOLOR to: {PRECIPCOLOR}')
-
         Update.create_surface()
 
     @staticmethod
     def create_surface():
-        if not JSON_DATA:
-            return
+        """Main rendering method for the weather and control panels."""
+        if not JSON_DATA: return
 
         global weather_surf, UPDATING, weather_dirty
-
         new_img = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
         draw = ImageDraw.Draw(new_img)
 
-        if GRID_SIZE:
-            draw_grid(new_img)
+        if GRID_SIZE: draw_grid(new_img)
 
+        # Status Indicators (top-right)
         draw_status(new_img, 'wifi', RED if CONNECTION_ERROR else GREEN, 2)
         draw_status(new_img, 'refresh', RED if REFRESH_ERROR else GREEN, 1)
         draw_status(new_img, 'path', RED if PATH_ERROR else GREEN, 0)
@@ -1147,155 +1067,104 @@ class Update(object):
         if CURRENT_PANEL == 0:
             # --- Panel 0: Main Weather View ---
             try:
-                current_forecast = JSON_DATA['current']['data'][0]
-                daily_forecast = JSON_DATA['daily']['data']
+                curr, daily = JSON_DATA['current']['data'][0], JSON_DATA['daily']['data']
+                temp_unit = '°C' if METRIC else '°F'
 
-                city_name = current_forecast['city_name']
-                summary_string = current_forecast['weather']['description']
-                temp_out = str(int(current_forecast['temp']))
-                temp_out_unit = '°C' if METRIC else '°F'
-                temp_out_string = str(temp_out + temp_out_unit)
-                precip = daily_forecast[0]['pop']
-                precip_string = str(f'{precip}%')
+                # Header: Min/Max and City
+                min_max = f"{int(daily[0]['low_temp'])}{temp_unit} | {int(daily[0]['high_temp'])}{temp_unit}"
+                y_adj = TITLE_AXIS_Y + (20 - STD_SIZE) / 2
+                DrawString(draw, min_max, FONT_STD_BOLD, YELLOW, y_adj).left()
+                DrawString(draw, curr['city_name'], FONT_STD_BOLD, MAIN_FONT_COLOR, y_adj).right()
 
-                humidity = int(current_forecast['rh'])
-                humidity_string = str(f'{humidity}')
-                app_temp = str(int(round(current_forecast['app_temp'])))
-                feels_like = str(app_temp + temp_out_unit)
-                feels_string = str(f'Feels: {feels_like}')
-
-                today = daily_forecast[0]
-                df_forecast = theme["DATE_FORMAT"]["FORECAST_DAY"]
-                df_sun = theme["DATE_FORMAT"]["SUNRISE_SUNSET"]
-
-                sunrise = convert_timestamp(today['sunrise_ts'], df_sun)
-                sunset = convert_timestamp(today['sunset_ts'], df_sun)
-
-                wind_direction = str(current_forecast['wind_cdir'])
-                wind_speed = float(current_forecast['wind_spd'])
-                wind_speed = wind_speed * 3.6 if METRIC else wind_speed
-                wind_speed_unit = 'km/h' if METRIC else 'mph'
-                wind_speed_string = str(f'{round(wind_speed, 1)} {wind_speed_unit}')
-                wind_string = str(f'{wind_speed_string}, {wind_direction}')
-
-                today_min_max_temp = f"{int(today['low_temp'])}{temp_out_unit} | {int(today['high_temp'])}{temp_out_unit}"
-
+                # Main Icon and Summary
                 WeatherImage = DrawImage(new_img, images[WEATHERICON], WEATHERICON_AXIS_Y, size=WEATHERICON_SIZE)
-                if PORTRAIT_MODE:
-                    WeatherImage.left()
-                else:
-                    WeatherImage.center(4, 0)
+                if PORTRAIT_MODE: WeatherImage.left()
+                else: WeatherImage.center(4, 0)
 
-                if not ANIMATION:
-                    if PRECIPTYPE == config['LOCALE']['RAIN_STR']:
-                        DrawImage(new_img, images['preciprain'], size=25).draw_position(pos=(ANIME_AXIS_X, ANIME_AXIS_Y))
-                    elif PRECIPTYPE == config['LOCALE']['SNOW_STR']:
-                        DrawImage(new_img, images['precipsnow'], size=25).draw_position(pos=(ANIME_AXIS_X, ANIME_AXIS_Y))
+                DrawString(draw, curr['weather']['description'], FONT_SMALL, GREEN, WEATHERICON_AXIS_Y + WEATHERICON_SIZE).left()
+
+                # Temperature and Stats
+                width, _ = DrawString(draw, f"{int(curr['temp'])}{temp_unit}", FONT_BIG_BOLD, ORANGE, TEMP_OUT_AXIS_Y).left()
+
+                # Humidity
+                rh_x = width + 10
+                w, _ = DrawString(draw, str(int(curr['rh'])), FONT_STD_BOLD, BLUE, TEMP_OUT_AXIS_Y).left(rh_x)
+                DrawImage(new_img, images['humidity'], TEMP_OUT_AXIS_Y, size=25).left(rh_x + w)
+
+                # Feels Like
+                DrawString(draw, f"Feels: {int(curr['app_temp'])}{temp_unit}", FONT_SMALL_BOLD, YELLOW, TEMP_OUT_AXIS_Y + 20).left(rh_x)
+
+                # Wind
+                wind_spd_unit = 'km/h' if METRIC else 'mph'
+                wind_str = f"{round(curr['wind_spd'], 1)} {wind_spd_unit}, {curr['wind_cdir']}"
+                DrawString(draw, wind_str, FONT_STD_BOLD, VIOLET, TEMP_OUT_AXIS_Y + 40).left()
+
+                # Precipitation and Sun Times
+                precip_y = ANIME_AXIS_Y - 10
+                pop_str = f"{daily[0]['pop']}%"
+                df_sun = theme["DATE_FORMAT"]["SUNRISE_SUNSET"]
+                sunrise, sunset = convert_timestamp(daily[0]['sunrise_ts'], df_sun), convert_timestamp(daily[0]['sunset_ts'], df_sun)
+
+                if PORTRAIT_MODE:
+                    _, h = DrawString(draw, pop_str, FONT_BIG, PRECIPCOLOR, precip_y).right(30)
+                    sun_x, sun_y = 0, precip_y + h
+                else:
+                    DrawString(draw, pop_str, FONT_BIG, PRECIPCOLOR, precip_y).left(30)
+                    sun_x, sun_y = SURFACE_WIDTH / 2, precip_y
+
+                DrawImage(new_img, images['sunrise'], sun_y, size=25).right(sun_x)
+                DrawString(draw, sunrise, FONT_STD, MAIN_FONT_COLOR, sun_y + (30 - STD_SIZE) / 2).right(30 + sun_x)
+                DrawImage(new_img, images['sunset'], sun_y + 30, size=25).right(sun_x)
+                DrawString(draw, sunset, FONT_STD, MAIN_FONT_COLOR, sun_y + 30 + (30 - STD_SIZE) / 2).right(30 + sun_x)
+
+                if not ANIMATION and PRECIPTYPE != config['LOCALE']['PRECIP_STR']:
+                    img_name = 'preciprain' if PRECIPTYPE == config['LOCALE']['RAIN_STR'] else 'precipsnow'
+                    DrawImage(new_img, images[img_name], size=25).draw_position((ANIME_AXIS_X, ANIME_AXIS_Y))
 
                 draw_moon_layer(new_img, MOONICON_AXIS_Y, int(MOONICON_SIZE * ZOOM))
 
-                TITLE_AXIS_Y_ADJ = TITLE_AXIS_Y + (20 - STD_SIZE) / 2
-                DrawString(draw, today_min_max_temp, FONT_STD_BOLD, YELLOW, TITLE_AXIS_Y_ADJ).left()
-                DrawString(draw, city_name, FONT_STD_BOLD, MAIN_FONT_COLOR, TITLE_AXIS_Y_ADJ).right()
-
-                SUMMARY_AXIS_Y = WEATHERICON_AXIS_Y + WEATHERICON_SIZE
-                DrawString(draw, summary_string, FONT_SMALL, GREEN, SUMMARY_AXIS_Y).left()
-                width, height = DrawString(draw, temp_out_string, FONT_BIG_BOLD, ORANGE, TEMP_OUT_AXIS_Y).left()
-                INFO_AXIS_Y = TEMP_OUT_AXIS_Y
-                RH_STR_AXIS_X = width + 10
-                width, height = DrawString(draw, humidity_string, FONT_STD_BOLD, BLUE, INFO_AXIS_Y).left(RH_STR_AXIS_X)
-                RH_ICON_AXIS_X = RH_STR_AXIS_X + width
-                DrawImage(new_img, images['humidity'], INFO_AXIS_Y, size=25).left(RH_ICON_AXIS_X)
-                FL_STR_AXIS_X = RH_STR_AXIS_X
-                FL_STR_AXIS_Y = INFO_AXIS_Y + 20
-                DrawString(draw, feels_string, FONT_SMALL_BOLD, YELLOW, FL_STR_AXIS_Y).left(FL_STR_AXIS_X)
-                WIND_STR_AXIS_Y = INFO_AXIS_Y + 40
-                DrawString(draw, wind_string, FONT_STD_BOLD, VIOLET, WIND_STR_AXIS_Y).left()
-
-                PRECIP_AXIS_Y = ANIME_AXIS_Y - 10
-
-                if PORTRAIT_MODE:
-                    width, height = DrawString(draw, precip_string, FONT_BIG, PRECIPCOLOR, PRECIP_AXIS_Y).right(30)
-                    SUNRISE_AXIS_X = 0
-                    SUNSET_AXIS_X = 0
-                    SUNRISE_AXIS_Y = PRECIP_AXIS_Y + height
-                else:
-                    width, height = DrawString(draw, precip_string, FONT_BIG, PRECIPCOLOR, PRECIP_AXIS_Y).left(30)
-                    SUNRISE_AXIS_X = SURFACE_WIDTH / 2
-                    SUNSET_AXIS_X = SURFACE_WIDTH / 2
-                    SUNRISE_AXIS_Y = PRECIP_AXIS_Y
-
-                DrawImage(new_img, images['sunrise'], SUNRISE_AXIS_Y, size=25).right(SUNRISE_AXIS_X)
-                DrawString(draw, sunrise, FONT_STD, MAIN_FONT_COLOR, SUNRISE_AXIS_Y + (30 - STD_SIZE) / 2).right(30 + SUNRISE_AXIS_X)
-                SUNSET_AXIS_Y = SUNRISE_AXIS_Y + 30
-                DrawImage(new_img, images['sunset'], SUNSET_AXIS_Y, size=25).right(SUNSET_AXIS_X)
-                DrawString(draw, sunset, FONT_STD, MAIN_FONT_COLOR, SUNSET_AXIS_Y + (30 - STD_SIZE) / 2).right(30 + SUNSET_AXIS_X)
-
-                # 3-Day Forecast Loop
+                # 3-Day Forecast
+                df_forecast = theme["DATE_FORMAT"]["FORECAST_DAY"]
                 for i in range(3):
-                    day_data = daily_forecast[i+1]
-                    ts = convert_timestamp(time.mktime(time.strptime(day_data['datetime'], '%Y-%m-%d')), df_forecast)
-                    min_max = f"{int(day_data['low_temp'])} | {int(day_data['high_temp'])}"
-                    icon = day_data['weather']['icon']
-                    index = [FORECAST_INDEX1, FORECAST_INDEX2, FORECAST_INDEX3][i]
+                    d = daily[i+1]
+                    ts = convert_timestamp(time.mktime(time.strptime(d['datetime'], '%Y-%m-%d')), df_forecast)
+                    min_max = f"{int(d['low_temp'])} | {int(d['high_temp'])}"
+                    idx = [FORECAST_INDEX1, FORECAST_INDEX2, FORECAST_INDEX3][i]
 
-                    DrawString(draw, ts, FONT_SMALL_BOLD, MAIN_FONT_COLOR, FORECAST_DATE_AXIS_Y).center(FORECAST_SLICES, index)
-                    DrawImage(new_img, images.get(icon, images['unknown']), FORECAST_ICON_AXIS_Y, size=FORECAST_ICON_SIZE).center(FORECAST_SLICES, index)
-                    DrawString(draw, min_max, FONT_SMALL_BOLD, ORANGE, FORECAST_TEMP_AXIS_Y).center(FORECAST_SLICES, index)
-            except (KeyError, IndexError, TypeError) as e:
-                logger.warning(f"Skipping weather drawing due to missing data: {e}")
+                    DrawString(draw, ts, FONT_SMALL_BOLD, MAIN_FONT_COLOR, FORECAST_DATE_AXIS_Y).center(FORECAST_SLICES, idx)
+                    DrawImage(new_img, images.get(d['weather']['icon'], images['unknown']), FORECAST_ICON_AXIS_Y, size=FORECAST_ICON_SIZE).center(FORECAST_SLICES, idx)
+                    DrawString(draw, min_max, FONT_SMALL_BOLD, ORANGE, FORECAST_TEMP_AXIS_Y).center(FORECAST_SLICES, idx)
+
+            except Exception as e:
+                logger.warning(f"Weather rendering failed: {e}")
                 DrawString(draw, "Weather Data Unavailable", FONT_BIG_BOLD, RED, 100).center(1, 0)
 
         elif CURRENT_PANEL == 1:
             # --- Panel 1: LCD Input Control ---
             DrawString(draw, "LCD Input Control", FONT_STD_BOLD, MAIN_FONT_COLOR, TITLE_AXIS_Y).center(1, 0)
-
             if SWITCHING_INPUT:
                 DrawString(draw, "Switching Input...", FONT_BIG_BOLD, YELLOW, 170).center(1, 0)
             else:
-                # Big block buttons that fulfill the main area
-                buttons = ["HDMI", "DP", "USB-C"]
-                header_space = 40
-                footer_space = 40
-                available_height = SURFACE_HEIGHT - header_space - footer_space
-                button_height = available_height // len(buttons)
-
-                for i, btn_text in enumerate(buttons):
-                    # Calculate box
-                    y_top = header_space + (i * button_height)
-                    y_bottom = y_top + button_height
-
-                    # Highlight if hovered
+                btns = ["HDMI", "DP", "USB-C"]
+                h_space, f_space = 40, 40
+                btn_h = (SURFACE_HEIGHT - h_space - f_space) // len(btns)
+                for i, txt in enumerate(btns):
+                    y_t = h_space + (i * btn_h)
                     if HOVERED_BUTTON == i:
-                        draw.rectangle([0, y_top, SURFACE_WIDTH, y_bottom], fill=WHITE)
-                        text_color = BLACK
-                    else:
-                        text_color = WHITE
+                        draw.rectangle([0, y_t, SURFACE_WIDTH, y_t + btn_h], fill=WHITE)
+                    draw.text((SURFACE_WIDTH // 2, y_t + btn_h // 2), txt, font=FONT_HUGE_BOLD, fill=BLACK if HOVERED_BUTTON == i else WHITE, anchor="mm")
+                    if i < len(btns) - 1: draw.line([0, y_t + btn_h, SURFACE_WIDTH, y_t + btn_h], fill=DARK_GRAY, width=1)
 
-                    # Draw text in the middle of the box using HUGE font and perfect centering
-                    draw.text((SURFACE_WIDTH // 2, y_top + button_height // 2),
-                              btn_text, font=FONT_HUGE_BOLD, fill=text_color, anchor="mm")
-
-                    # Draw a separator line
-                    if i < len(buttons) - 1:
-                        draw.line([0, y_bottom, SURFACE_WIDTH, y_bottom], fill=DARK_GRAY, width=1)
-
-        # Status region (common)
-        local_ip = extract_ip()
-        DrawString(draw, local_ip, FONT_SMALL_BOLD, MAIN_FONT_COLOR, STATUS_AXIS_Y).center(1, 0)
-
+        # Status Footer (IP and API Stats)
+        DrawString(draw, extract_ip(), FONT_SMALL_BOLD, MAIN_FONT_COLOR, STATUS_AXIS_Y).center(1, 0)
         if config["DISPLAY"]["SHOW_API_STATS"]:
-            stats_data = JSON_DATA.get('stats', {'calls_remaining': 'N/A'})
-            DrawString(draw, str(stats_data['calls_remaining']), FONT_SMALL_BOLD, BLUE, STATUS_AXIS_Y).left()
+            calls = JSON_DATA.get('stats', {}).get('calls_remaining', 'N/A')
+            DrawString(draw, str(calls), FONT_SMALL_BOLD, BLUE, STATUS_AXIS_Y).left()
 
-        weather_surf = new_img
-        weather_dirty = True
-
-        # remove the ended timer and threads
+        weather_surf, weather_dirty = new_img, True
         global THREADS
         THREADS = [t for t in THREADS if t.is_alive()]
         UPDATING = pygame.time.get_ticks() + 1500
-
         return weather_surf
 
     @staticmethod

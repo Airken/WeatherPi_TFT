@@ -16,9 +16,11 @@
     "MOUSE": false,
     "GRID_SIZE": false
   },
-  "LATITUDE": 25.01,
-  "LONGITUDE": 121.46,
-  "CITY_NAME": "New Taipei City",
+  "LATITUDE": 24.96,
+  "LONGITUDE": 121.54,
+  "CITY_NAME": "Xindian District",
+  "OPENWEATHERMAP_API_KEY": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "OPEN_METEO_MODELS": "best_match",
   "LOCALE": {
     "ISO": "en_GB",
     "RAIN_STR": "Rain",
