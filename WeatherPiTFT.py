@@ -1700,7 +1700,7 @@ def loop():
                                 elif (40 + 2 * btn_h) * ZOOM < sy < (40 + 3 * btn_h) * ZOOM:
                                     switch_monitor_input(2) # USB-C
                         else:
-                            logger.info(f"Click ignored. Duration {duration}ms is outside [500ms, 2000ms] range.")
+                            logger.info(f"Click ignored (Long Press). Duration {duration}ms is > 500ms.")
                     swipe_start_pos = None
 
             elif event.type == pygame.KEYDOWN:
