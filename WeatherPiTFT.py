@@ -273,6 +273,8 @@ class State:
     WEATHER_ICON = 'unknown'
     PARTICLES = None
     PARTICLE_LIST = []
+    ANIME_X = 0
+    ANIME_Y = 0
 
 # Moon Caching
 LAST_MOON_AGE = -1.0
@@ -674,7 +676,7 @@ class Particles(object):
                     x = random.randrange(0, self.size)
                     particle_list[i][0] = x
 
-            img.paste(self.image, (int(ANIME_AXIS_X * ZOOM), int(ANIME_AXIS_Y * ZOOM)), self.image)
+            img.paste(self.image, (int(State.ANIME_X * ZOOM), int(State.ANIME_Y * ZOOM)), self.image)
 
 
 class DrawString:
@@ -875,8 +877,6 @@ STATS_Y = 220 # Moved up from 235
 MOON_Y = 285 # Moved up from 295
 FORECAST_Y = 350 # Moved up from 360
 STATUS_AXIS_Y = 460
-ANIME_AXIS_X = 10
-ANIME_AXIS_Y = 415
 
 # Component Sizes
 HERO_ICON_SIZE = 95
@@ -1174,7 +1174,15 @@ class Update(object):
         # Row 1: Humidity | Rain | Sunrise
         DrawImage(img, images['humidity'], grid_y, size=14).left(c1)
         DrawString(draw, f"{int(curr['rh'])}%", FONT_STD_BOLD, BLUE, grid_y).left(c1 + 18)
-        DrawString(draw, f"R:{daily[0]['pop']}%", FONT_STD_BOLD, State.PRECIP_COLOR, grid_y).left(c2)
+
+        rain_str = f"R:{daily[0]['pop']}%"
+        rain_size = DrawString(draw, rain_str, FONT_STD_BOLD, State.PRECIP_COLOR, grid_y).left(c2)
+
+        # Update dynamic animation position (offset slightly from rain text)
+        # c2 already accounts for standard margin, left() adds 10*ZOOM more.
+        State.ANIME_X = int(10 + c2 + (rain_size[0] / ZOOM) + 5)
+        State.ANIME_Y = grid_y + 2
+
         DrawImage(img, images['sunrise'], grid_y, size=14).left(c3)
         DrawString(draw, sunrise, FONT_STD_BOLD, MAIN_FONT_COLOR, grid_y).left(c3 + 18)
 
