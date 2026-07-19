@@ -265,6 +265,17 @@ MONITOR_INPUTS = [
     {'name': 'USB-C', 'value': 0x1B},
 ]
 
+def get_physical_monitor_input_value():
+    """Queries the monitor for its current physical input value."""
+    try:
+        result = subprocess.run(['ddcutil', 'getvcp', '60', '-t'], capture_output=True, text=True, check=False)
+        if result.returncode == 0:
+            val_str = result.stdout.split()[-1]
+            return int(val_str[1:], 16) if val_str.startswith('x') else int(val_str)
+    except Exception as e:
+        logger.warning(f"Could not query physical monitor input: {e}")
+    return None
+
 def switch_monitor_input(index):
     """Switches the monitor's input using ddcutil."""
     if index < 0 or index >= len(MONITOR_INPUTS):
@@ -274,18 +285,11 @@ def switch_monitor_input(index):
     input_info = MONITOR_INPUTS[index]
 
     # 1. Check physical state first to see if we really need to switch
-    try:
-        # Use short-timeout query to avoid hanging if monitor is busy
-        result = subprocess.run(['ddcutil', 'getvcp', '60', '-t'], capture_output=True, text=True, check=False)
-        if result.returncode == 0:
-            val_str = result.stdout.split()[-1]
-            val = int(val_str[1:], 16) if val_str.startswith('x') else int(val_str)
-            if val == input_info['value']:
-                logger.info(f"Monitor is physically already on {input_info['name']}. Updating state and skipping.")
-                LAST_INPUT_INDEX = index
-                return
-    except Exception as e:
-        logger.warning(f"Could not check physical input state: {e}")
+    val = get_physical_monitor_input_value()
+    if val == input_info['value']:
+        logger.info(f"Monitor is physically already on {input_info['name']}. Updating state and skipping.")
+        LAST_INPUT_INDEX = index
+        return
 
     # 2. Proceed with switch if needed
     SWITCHING_INPUT = True
@@ -1011,18 +1015,13 @@ class Update(object):
         # Initialize monitor input state if not yet known
         global LAST_INPUT_INDEX
         if LAST_INPUT_INDEX is None:
-            try:
-                result = subprocess.run(['ddcutil', 'getvcp', '60', '-t'], capture_output=True, text=True, check=False)
-                if result.returncode == 0:
-                    val_str = result.stdout.split()[-1]
-                    val = int(val_str[1:], 16) if val_str.startswith('x') else int(val_str)
-                    for i, inp in enumerate(MONITOR_INPUTS):
-                        if inp['value'] == val:
-                            LAST_INPUT_INDEX = i
-                            logger.info(f"Initial monitor input detected as {inp['name']}")
-                            break
-            except Exception as e:
-                logger.warning(f"Could not determine initial monitor input: {e}")
+            val = get_physical_monitor_input_value()
+            if val is not None:
+                for i, inp in enumerate(MONITOR_INPUTS):
+                    if inp['value'] == val:
+                        LAST_INPUT_INDEX = i
+                        logger.info(f"Initial monitor input detected as {inp['name']}")
+                        break
 
         Update.icon_path()
 
@@ -1639,19 +1638,14 @@ def loop():
 
                         # If switching to LCD panel, refresh physical input state
                         if CURRENT_PANEL == 1:
-                            try:
-                                result = subprocess.run(['ddcutil', 'getvcp', '60', '-t'], capture_output=True, text=True, check=False)
-                                if result.returncode == 0:
-                                    val_str = result.stdout.split()[-1]
-                                    val = int(val_str[1:], 16) if val_str.startswith('x') else int(val_str)
-                                    for i, inp in enumerate(MONITOR_INPUTS):
-                                        if inp['value'] == val:
-                                            global LAST_INPUT_INDEX
-                                            LAST_INPUT_INDEX = i
-                                            HOVERED_BUTTON = i # Automatically "select" the active one
-                                            break
-                            except Exception as e:
-                                logger.warning(f"Could not refresh input state on panel switch: {e}")
+                            val = get_physical_monitor_input_value()
+                            if val is not None:
+                                for i, inp in enumerate(MONITOR_INPUTS):
+                                    if inp['value'] == val:
+                                        global LAST_INPUT_INDEX
+                                        LAST_INPUT_INDEX = i
+                                        HOVERED_BUTTON = i # Automatically "select" the active one
+                                        break
 
                         Update.create_surface()
                     elif dist_sq < DRAG_THRESHOLD * DRAG_THRESHOLD: # It's a clean tap/click
