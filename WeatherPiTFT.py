@@ -99,7 +99,7 @@ DATE_SIZE = CLOCK_SIZE = SMALL_SIZE = STD_SIZE = BIG_SIZE = HUGE_SIZE = None
 def load_theme(theme_file):
     global theme, last_theme, BLACK, DARK_GRAY, WHITE, RED, GREEN, BLUE, YELLOW, ORANGE, VIOLET
     global BACKGROUND, MAIN_FONT_COLOR, COLOR_LIST
-    global FONT_SMALL, FONT_SMALL_BOLD, FONT_STD, FONT_STD_BOLD, FONT_BIG, FONT_BIG_BOLD, FONT_HUGE_BOLD, DATE_FONT, CLOCK_FONT
+    global FONT_SMALL, FONT_SMALL_BOLD, FONT_STD, FONT_STD_BOLD, FONT_BIG, FONT_BIG_BOLD, FONT_HUGE_BOLD, DATE_FONT, CLOCK_FONT, TEMP_FONT
     global DATE_SIZE, CLOCK_SIZE, SMALL_SIZE, STD_SIZE, BIG_SIZE, HUGE_SIZE
 
     if theme_file == last_theme:
@@ -130,7 +130,7 @@ def load_theme(theme_file):
     SMALL_SIZE = int(theme["FONT"]["SMALL_SIZE"] * ZOOM)
     STD_SIZE = int(theme["FONT"]["STD_SIZE"] * ZOOM)
     BIG_SIZE = int(theme["FONT"]["BIG_SIZE"] * ZOOM)
-    HUGE_SIZE = int(BIG_SIZE * 1.6)
+    HUGE_SIZE = int(BIG_SIZE * 1.9) # Reduced from 2.2 for Audiowide width
 
     def get_font(name_key, font_size, bold=False):
         font_name = theme["FONT"]["BOLD" if bold else "MEDIUM"]
@@ -146,6 +146,7 @@ def load_theme(theme_file):
     FONT_HUGE_BOLD = get_font("BOLD", HUGE_SIZE, True)
     DATE_FONT = get_font("BOLD", DATE_SIZE, True)
     CLOCK_FONT = get_font("MONO", CLOCK_SIZE)
+    TEMP_FONT = ImageFont.truetype(FONT_PATH + "Audiowide-Regular.ttf", HUGE_SIZE)
 
 # Temporary setup for initial sizing (ZOOM, PORTRAIT_MODE depend on config but load_theme needs them)
 PORTRAIT_MODE = (int(config["DISPLAY"]["HEIGHT"]) > int(config["DISPLAY"]["WIDTH"]))
@@ -819,43 +820,33 @@ class DrawImage:
             self.img.paste(self.image, (int(draw_x), int(draw_y)))
 
 
-MARGIN = 10
-TITLE_AXIS_Y = 0
-TITLE_SIZE = 20
-MAIN1_AXIS_Y = TITLE_AXIS_Y + TITLE_SIZE + 10
-MAIN1_HEIGHT = 100
-MAIN2_AXIS_Y = MAIN1_AXIS_Y + MAIN1_HEIGHT + MARGIN
-MAIN2_HEIGHT = 100
-MAIN3_AXIS_Y = MAIN2_AXIS_Y + MAIN2_HEIGHT + MARGIN
-STATUS_AXIS_Y = SURFACE_HEIGHT - 20
+# --- 8. Layout Constants (Modern Dashboard) ---
+MARGIN = 8
+TITLE_Y = 5
+HEADER_Y = 25
+SUBHEADER_Y = 95
+HERO_Y = 115 # Moved up from 130
+STATS_Y = 220 # Moved up from 235
+MOON_Y = 285 # Moved up from 295
+FORECAST_Y = 350 # Moved up from 360
+STATUS_AXIS_Y = 460
 
-FORECAST_DATE_HEIGHT = 20
-FORECAST_ICON_SIZE = 60
-FORECAST_TEMP_HEIGHT = 20
-FORECAST_HEIGHT = FORECAST_DATE_HEIGHT + FORECAST_ICON_SIZE + FORECAST_TEMP_HEIGHT
-FORECAST_AXIS_Y = STATUS_AXIS_Y - FORECAST_HEIGHT - MARGIN
-FORECAST_DATE_AXIS_Y = FORECAST_AXIS_Y
-FORECAST_ICON_AXIS_Y = FORECAST_AXIS_Y + FORECAST_DATE_HEIGHT
-FORECAST_TEMP_AXIS_Y = FORECAST_ICON_AXIS_Y + FORECAST_ICON_SIZE
+# Component Sizes
+HERO_ICON_SIZE = 95
+STATS_ICON_SIZE = 18
+FORECAST_ICON_SIZE = 55
+MOONICON_SIZE = 45
 
+# Forecast Configuration - Perfectly center 3 blocks
 if PORTRAIT_MODE:
     FORECAST_SLICES = 3
-    TEMP_OUT_AXIS_Y = MAIN2_AXIS_Y + 20
-    ANIME_AXIS_X = SURFACE_WIDTH - 25 - 10
-    ANIME_AXIS_Y = MAIN2_AXIS_Y + 10
-    MOONICON_AXIS_Y = MAIN3_AXIS_Y
-    WEATHERICON_SIZE = 90
-    MOONICON_SIZE = 70
-    WEATHERICON_AXIS_Y = MAIN1_AXIS_Y + (MAIN1_HEIGHT - WEATHERICON_SIZE)
 else:
     FORECAST_SLICES = 6
-    TEMP_OUT_AXIS_Y = FORECAST_AXIS_Y - 20
-    ANIME_AXIS_X = 10
-    ANIME_AXIS_Y = TEMP_OUT_AXIS_Y + 20 + 40 + MARGIN
-    MOONICON_AXIS_Y = MAIN1_AXIS_Y + 10
-    WEATHERICON_SIZE = 90
-    MOONICON_SIZE = 90
-    WEATHERICON_AXIS_Y = MAIN1_AXIS_Y + (MAIN1_HEIGHT - WEATHERICON_SIZE)
+
+FORECAST_INDEX1 = 0
+FORECAST_INDEX2 = 1
+FORECAST_INDEX3 = 2
+
 
 FORECAST_INDEX1 = FORECAST_SLICES - 3
 FORECAST_INDEX2 = FORECAST_SLICES - 2
@@ -1106,75 +1097,84 @@ class Update(object):
         draw_status(new_img, 'path', RED if PATH_ERROR else GREEN, 0)
 
         if CURRENT_PANEL == 0:
-            # --- Panel 0: Main Weather View ---
+            # --- Panel 0: Modern Dashboard Layout ---
             try:
                 curr, daily = JSON_DATA['current']['data'][0], JSON_DATA['daily']['data']
                 temp_unit = '°C' if METRIC else '°F'
 
-                # Header: Min/Max and City
-                min_max = f"{int(daily[0]['low_temp'])}{temp_unit} | {int(daily[0]['high_temp'])}{temp_unit}"
-                y_adj = TITLE_AXIS_Y + (20 - STD_SIZE) / 2
-                DrawString(draw, min_max, FONT_STD_BOLD, YELLOW, y_adj).left()
-                DrawString(draw, curr['city_name'], FONT_STD_BOLD, MAIN_FONT_COLOR, y_adj).right()
+                # 1. Header: City Only (Date/Time is in time_layer)
+                DrawString(draw, curr['city_name'], FONT_STD_BOLD, GREEN, TITLE_Y).center(1, 0)
 
-                # Main Icon and Summary
-                WeatherImage = DrawImage(new_img, images[WEATHERICON], WEATHERICON_AXIS_Y, size=WEATHERICON_SIZE)
-                if PORTRAIT_MODE: WeatherImage.left()
-                else: WeatherImage.center(4, 0)
+                # 2. Hero Area: Big Icon & Temp (Precise Alignment & Centering)
+                temp_str = f"{int(curr['temp'])}{temp_unit}"
+                desc_str = curr['weather']['description']
 
-                DrawString(draw, curr['weather']['description'], FONT_SMALL, GREEN, WEATHERICON_AXIS_Y + WEATHERICON_SIZE).left()
+                # Get actual dimensions
+                temp_bbox = TEMP_FONT.getbbox(temp_str)
+                temp_w = temp_bbox[2] - temp_bbox[0]
+                temp_h = temp_bbox[3] - temp_bbox[1]
 
-                # Temperature and Stats
-                width, _ = DrawString(draw, f"{int(curr['temp'])}{temp_unit}", FONT_BIG_BOLD, ORANGE, TEMP_OUT_AXIS_Y).left()
+                desc_bbox = FONT_SMALL.getbbox(desc_str)
+                desc_w = desc_bbox[2] - desc_bbox[0]
+                desc_h = desc_bbox[3] - desc_bbox[1]
 
-                # Humidity
-                rh_x = width + 10
-                w, _ = DrawString(draw, str(int(curr['rh'])), FONT_STD_BOLD, BLUE, TEMP_OUT_AXIS_Y).left(rh_x)
-                DrawImage(new_img, images['humidity'], TEMP_OUT_AXIS_Y, size=25).left(rh_x + w)
+                hero_gap = 15
+                total_hero_w = HERO_ICON_SIZE + hero_gap + max(temp_w, desc_w)
+                # Center the whole assembly on screen
+                start_x = (SURFACE_WIDTH - total_hero_w) // 2
 
-                # Feels Like
-                DrawString(draw, f"Feels: {int(curr['app_temp'])}{temp_unit}", FONT_SMALL_BOLD, YELLOW, TEMP_OUT_AXIS_Y + 20).left(rh_x)
+                DrawImage(new_img, images[WEATHERICON], HERO_Y, size=HERO_ICON_SIZE).left(start_x)
 
-                # Wind
-                wind_spd_unit = 'km/h' if METRIC else 'mph'
-                wind_str = f"{round(curr['wind_spd'], 1)} {wind_spd_unit}, {curr['wind_cdir']}"
-                DrawString(draw, wind_str, FONT_STD_BOLD, VIOLET, TEMP_OUT_AXIS_Y + 40).left()
+                # Right part text block start
+                text_block_x = start_x + HERO_ICON_SIZE + hero_gap
 
-                # Precipitation and Sun Times
-                precip_y = ANIME_AXIS_Y - 10
-                pop_str = f"{daily[0]['pop']}%"
+                # Vertical centering of the text block relative to the icon
+                text_start_y = HERO_Y + (HERO_ICON_SIZE - (temp_h + desc_h)) // 2
+
+                # Draw temp and description with manual spacing to fix Audiowide overlap
+                DrawString(draw, temp_str, TEMP_FONT, ORANGE, text_start_y - 15).left(text_block_x - temp_bbox[0])
+                DrawString(draw, desc_str, FONT_SMALL, GREEN, text_start_y + temp_h + 10).left(text_block_x - desc_bbox[0])
+
+                # 3. Combined Stats Grid (2 rows x 3 cols) - Ultra Compact
+                grid_y = STATS_Y
+                row_h = 24
+                c1, c2, c3 = 10, SURFACE_WIDTH // 3 + 5, (SURFACE_WIDTH // 3) * 2 + 5
+
                 df_sun = theme["DATE_FORMAT"]["SUNRISE_SUNSET"]
-                sunrise, sunset = convert_timestamp(daily[0]['sunrise_ts'], df_sun), convert_timestamp(daily[0]['sunset_ts'], df_sun)
+                sunrise = convert_timestamp(daily[0]['sunrise_ts'], df_sun)
+                sunset = convert_timestamp(daily[0]['sunset_ts'], df_sun)
 
-                if PORTRAIT_MODE:
-                    _, h = DrawString(draw, pop_str, FONT_BIG, PRECIPCOLOR, precip_y).right(30)
-                    sun_x, sun_y = 0, precip_y + h
-                else:
-                    DrawString(draw, pop_str, FONT_BIG, PRECIPCOLOR, precip_y).left(30)
-                    sun_x, sun_y = SURFACE_WIDTH / 2, precip_y
+                # Row 1: Humidity | Rain | Sunrise
+                DrawImage(new_img, images['humidity'], grid_y, size=14).left(c1)
+                DrawString(draw, f"{int(curr['rh'])}%", FONT_SMALL_BOLD, BLUE, grid_y).left(c1 + 18)
+                DrawString(draw, f"R:{daily[0]['pop']}%", FONT_SMALL_BOLD, PRECIPCOLOR, grid_y).left(c2)
+                DrawImage(new_img, images['sunrise'], grid_y, size=14).left(c3)
+                DrawString(draw, sunrise, FONT_SMALL_BOLD, MAIN_FONT_COLOR, grid_y).left(c3 + 18)
 
-                DrawImage(new_img, images['sunrise'], sun_y, size=25).right(sun_x)
-                DrawString(draw, sunrise, FONT_STD, MAIN_FONT_COLOR, sun_y + (30 - STD_SIZE) / 2).right(30 + sun_x)
-                DrawImage(new_img, images['sunset'], sun_y + 30, size=25).right(sun_x)
-                DrawString(draw, sunset, FONT_STD, MAIN_FONT_COLOR, sun_y + 30 + (30 - STD_SIZE) / 2).right(30 + sun_x)
+                # Row 2: Wind | Feels Like | Sunset
+                grid_y += row_h
+                wind_val = f"{curr['wind_cdir']} {int(curr['wind_spd'])}"
+                DrawString(draw, f"W:{wind_val}", FONT_SMALL_BOLD, VIOLET, grid_y).left(c1 + 18) # Align with text above
+                DrawString(draw, f"FL:{int(curr['app_temp'])}{temp_unit}", FONT_SMALL_BOLD, YELLOW, grid_y).left(c2)
+                DrawImage(new_img, images['sunset'], grid_y, size=14).left(c3)
+                DrawString(draw, sunset, FONT_SMALL_BOLD, MAIN_FONT_COLOR, grid_y).left(c3 + 18)
 
-                if not ANIMATION and PRECIPTYPE != config['LOCALE']['PRECIP_STR']:
-                    img_name = 'preciprain' if PRECIPTYPE == config['LOCALE']['RAIN_STR'] else 'precipsnow'
-                    DrawImage(new_img, images[img_name], size=25).draw_position((ANIME_AXIS_X, ANIME_AXIS_Y))
+                # 4. Moon Phase (Centered below grid)
+                draw_moon_layer(new_img, MOON_Y - 15, MOONICON_SIZE)
 
-                draw_moon_layer(new_img, MOONICON_AXIS_Y, int(MOONICON_SIZE * ZOOM))
-
-                # 3-Day Forecast
+                # 5. 3-Day Forecast
                 df_forecast = theme["DATE_FORMAT"]["FORECAST_DAY"]
                 for i in range(3):
                     d = daily[i+1]
                     ts = convert_timestamp(time.mktime(time.strptime(d['datetime'], '%Y-%m-%d')), df_forecast)
-                    min_max = f"{int(d['low_temp'])} | {int(d['high_temp'])}"
+                    min_max = f"{int(d['low_temp'])}|{int(d['high_temp'])}"
                     idx = [FORECAST_INDEX1, FORECAST_INDEX2, FORECAST_INDEX3][i]
 
-                    DrawString(draw, ts, FONT_SMALL_BOLD, MAIN_FONT_COLOR, FORECAST_DATE_AXIS_Y).center(FORECAST_SLICES, idx)
-                    DrawImage(new_img, images.get(d['weather']['icon'], images['unknown']), FORECAST_ICON_AXIS_Y, size=FORECAST_ICON_SIZE).center(FORECAST_SLICES, idx)
-                    DrawString(draw, min_max, FONT_SMALL_BOLD, ORANGE, FORECAST_TEMP_AXIS_Y).center(FORECAST_SLICES, idx)
+                    DrawString(draw, ts, FONT_STD_BOLD, MAIN_FONT_COLOR, FORECAST_Y).center(FORECAST_SLICES, idx)
+                    DrawImage(new_img, images.get(d['weather']['icon'], images['unknown']), FORECAST_Y + 18, size=FORECAST_ICON_SIZE).center(FORECAST_SLICES, idx)
+                    DrawString(draw, min_max, FONT_STD_BOLD, ORANGE, FORECAST_Y + 18 + FORECAST_ICON_SIZE).center(FORECAST_SLICES, idx)
+
+
 
             except Exception as e:
                 logger.warning(f"Weather rendering failed: {e}")
@@ -1182,26 +1182,33 @@ class Update(object):
 
         elif CURRENT_PANEL == 1:
             # --- Panel 1: LCD Input Control ---
-            DrawString(draw, "LCD Input Control", FONT_STD_BOLD, MAIN_FONT_COLOR, TITLE_AXIS_Y).center(1, 0)
+            DrawString(draw, "LCD Input Control", FONT_BIG_BOLD, MAIN_FONT_COLOR, HEADER_Y).center(1, 0)
             if SWITCHING_INPUT:
                 DrawString(draw, "Switching Input...", FONT_BIG_BOLD, YELLOW, 170).center(1, 0)
             else:
                 btns = ["HDMI", "DP", "USB-C"]
-                h_space, f_space = 40, 40
-                btn_h = (SURFACE_HEIGHT - h_space - f_space) // len(btns)
+                header_space, footer_space = 80, 80
+                btn_h = (SURFACE_HEIGHT - header_space - footer_space) // len(btns)
                 for i, txt in enumerate(btns):
-                    y_t = h_space + (i * btn_h)
+                    y_t = header_space + (i * btn_h)
                     if HOVERED_BUTTON == i:
-                        draw.rectangle([0, y_t, SURFACE_WIDTH, y_t + btn_h], fill=WHITE)
-                    draw.text((SURFACE_WIDTH // 2, y_t + btn_h // 2), txt, font=FONT_HUGE_BOLD, fill=BLACK if HOVERED_BUTTON == i else WHITE, anchor="mm")
-                    if i < len(btns) - 1: draw.line([0, y_t + btn_h, SURFACE_WIDTH, y_t + btn_h], fill=DARK_GRAY, width=1)
+                        draw.rectangle([20, y_t + 5, SURFACE_WIDTH - 20, y_t + btn_h - 5], fill=WHITE, outline=DARK_GRAY, width=2)
+                    draw.text((SURFACE_WIDTH // 2, y_t + btn_h // 2), txt, font=FONT_BIG_BOLD, fill=BLACK if HOVERED_BUTTON == i else WHITE, anchor="mm")
 
-        # Status Footer (IP and API Stats)
-        DrawString(draw, extract_ip(), FONT_SMALL_BOLD, MAIN_FONT_COLOR, STATUS_AXIS_Y).center(1, 0)
+        # 6. Footer: Status Bar (Dots and IP)
+        # Draw Dots on the far left
+        dot_y = STATUS_AXIS_Y + 5 # Moved up slightly
+        dot_spacing = 15
+        start_x = 20
+        for i in range(MAX_PANELS):
+            color = WHITE if i == CURRENT_PANEL else DARK_GRAY
+            draw.ellipse([start_x + i * dot_spacing - 3, dot_y - 3, start_x + i * dot_spacing + 3, dot_y + 3], fill=color)
+
+        DrawString(draw, extract_ip(), FONT_SMALL_BOLD, MAIN_FONT_COLOR, STATUS_AXIS_Y - 5).center(1, 0)
+
         if config["DISPLAY"]["SHOW_API_STATS"]:
             calls = JSON_DATA.get('stats', {}).get('calls_remaining', 'N/A')
-            DrawString(draw, str(calls), FONT_SMALL_BOLD, BLUE, STATUS_AXIS_Y).left()
-
+            DrawString(draw, str(calls), FONT_SMALL_BOLD, BLUE, STATUS_AXIS_Y).left(10)
         weather_surf, weather_dirty = new_img, True
         global THREADS
         THREADS = [t for t in THREADS if t.is_alive()]
@@ -1305,13 +1312,14 @@ def draw_time_layer():
 
 
     if PORTRAIT_MODE:
-        CLOCK_STR_AXIS_Y = MAIN1_AXIS_Y
-        DrawString(draw, date_time_string, CLOCK_FONT, MAIN_FONT_COLOR, CLOCK_STR_AXIS_Y).right()
-        DATE_STR_AXIS_Y = MAIN1_AXIS_Y + MAIN1_HEIGHT - DATE_SIZE
-        DrawString(draw, date_day_string, DATE_FONT, MAIN_FONT_COLOR, DATE_STR_AXIS_Y).right()
-    else:
+        CLOCK_STR_AXIS_Y = HEADER_Y
         DrawString(draw, date_time_string, CLOCK_FONT, MAIN_FONT_COLOR, CLOCK_STR_AXIS_Y).center(1, 0)
-        DATE_STR_AXIS_Y = TITLE_AXIS_Y + (20 - STD_SIZE) / 2
+        DATE_STR_AXIS_Y = SUBHEADER_Y
+        DrawString(draw, date_day_string, DATE_FONT, MAIN_FONT_COLOR, DATE_STR_AXIS_Y).center(1, 0)
+    else:
+        CLOCK_STR_AXIS_Y = HEADER_Y
+        DrawString(draw, date_time_string, CLOCK_FONT, MAIN_FONT_COLOR, CLOCK_STR_AXIS_Y).center(1, 0)
+        DATE_STR_AXIS_Y = TITLE_Y
         DrawString(draw, date_day_string, FONT_STD, MAIN_FONT_COLOR, DATE_STR_AXIS_Y).center(1, 0)
 
     return True
