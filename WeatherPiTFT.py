@@ -233,6 +233,7 @@ device = None
 pwm = None
 CURRENT_PANEL = 0
 MAX_PANELS = 2
+SWIPE_THRESHOLD = 50 # Sensitivity for panel switching
 SWITCHING_INPUT = False
 HOVERED_BUTTON = None
 LAST_INPUT_INDEX = None
