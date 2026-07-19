@@ -232,37 +232,47 @@ def iso_to_timestamp(iso_str):
         return 0
 
 # --- 5. Global State Trackers ---
-THREADS = []
-JSON_DATA = {}
-device = None
-pwm = None
-CURRENT_PANEL = 0
-MAX_PANELS = 2
-SWIPE_THRESHOLD = 50 # Sensitivity for panel switching
-SWITCHING_INPUT = False
-HOVERED_BUTTON = None
-LAST_INPUT_INDEX = None
+class State:
+    """Encapsulates the global application state to reduce global scope soup."""
+    THREADS = []
+    JSON_DATA = {}
+    DEVICE = None
+    PWM = None
+    CURRENT_PANEL = 0
+    MAX_PANELS = 2
+    SWIPE_THRESHOLD = 50
+    SWITCHING_INPUT = False
+    HOVERED_BUTTON = None
+    LAST_INPUT_INDEX = None
 
-# Rendering Optimization State
-weather_dirty = True
-last_time_string = ""
-last_date_string = ""
-last_status_state = (None, None, None) # (CONNECTION, UPDATING, READING)
-final_img = None
+    # Rendering State
+    WEATHER_DIRTY = True
+    LAST_TIME_STR = ""
+    LAST_DATE_STR = ""
+    LAST_STATUS_STATE = (None, None, None)
+    FINAL_IMG = None
+    COMPOSITION_SURF = None
+    WEATHER_SURF = None
+    DYNAMIC_SURF = None
+    TIME_SURF = None
+    MOUSE_SURF = None
 
-# Status Flags
-CONNECTION_ERROR = True
-REFRESH_ERROR = True
-PATH_ERROR = True
-PRECIPTYPE = 'NULL'
-PRECIPCOLOR = WHITE
+    # Status Flags
+    CONNECTION_ERROR = True
+    REFRESH_ERROR = True
+    PATH_ERROR = True
+    PRECIP_TYPE = 'NULL'
+    PRECIP_COLOR = (255, 255, 255) # Default WHITE
 
-CONNECTION = None
-READING = None
-UPDATING = False
+    # Timing / Expiries
+    CONNECTION_EXPIRY = None
+    READING_EXPIRY = None
+    UPDATING_EXPIRY = None
 
-# Icon State
-WEATHERICON = 'unknown'
+    # Weather State
+    WEATHER_ICON = 'unknown'
+    PARTICLES = None
+    PARTICLE_LIST = []
 
 # Moon Caching
 LAST_MOON_AGE = -1.0
@@ -287,23 +297,22 @@ def get_physical_monitor_input_value():
         logger.warning(f"Could not query physical monitor input: {e}")
     return None
 
-def switch_monitor_input(index):
+def switch_monitor_input(index: int) -> None:
     """Switches the monitor's input using ddcutil."""
     if index < 0 or index >= len(MONITOR_INPUTS):
         return
 
-    global LAST_INPUT_INDEX, SWITCHING_INPUT
     input_info = MONITOR_INPUTS[index]
 
     # 1. Check physical state first to see if we really need to switch
     val = get_physical_monitor_input_value()
     if val == input_info['value']:
         logger.info(f"Monitor is physically already on {input_info['name']}. Updating state and skipping.")
-        LAST_INPUT_INDEX = index
+        State.LAST_INPUT_INDEX = index
         return
 
     # 2. Proceed with switch if needed
-    SWITCHING_INPUT = True
+    State.SWITCHING_INPUT = True
     Update.create_surface() # Show "Switching..." UI
 
     logger.info(f"Switching monitor input to {input_info['name']} (Value: {input_info['value']})")
@@ -313,11 +322,11 @@ def switch_monitor_input(index):
         subprocess.run(['ddcutil', 'setvcp', 'd6', '1'], check=False, capture_output=True)
         # 2. Switch input (VCP 60, value from mapping)
         subprocess.run(['ddcutil', 'setvcp', '60', str(input_info['value'])], check=False, capture_output=True)
-        LAST_INPUT_INDEX = index
+        State.LAST_INPUT_INDEX = index
     except Exception as e:
         logger.error(f"Failed to switch monitor input: {e}")
     finally:
-        SWITCHING_INPUT = False
+        State.SWITCHING_INPUT = False
         # Clear any input events that happened during the blocking subprocess call
         pygame.event.clear()
         Update.create_surface() # Restore normal UI
@@ -404,7 +413,7 @@ try:
         # Initialize luma.core linux_framebuffer device
         fb_device = config['DISPLAY']['FRAMEBUFFER'] or "/dev/fb1"
         if linux_framebuffer:
-            device = linux_framebuffer(fb_device)
+            State.DEVICE = linux_framebuffer(fb_device)
             logger.info(f"Initialized luma.core linux_framebuffer on {fb_device}")
 
         # Disable cursor blinking on the console
@@ -443,8 +452,8 @@ if PWM_PIN and HardwarePWM:
     else:
         logger.info(f'Setting PWM for brightness control on PIN {PWM_PIN}')
         os.system(f"echo 0 | sudo tee {backlight_path}")
-        pwm = HardwarePWM(pwm_channel=chann, hz=int(PWM_CLOCK))
-        pwm.start(100)
+        State.PWM = HardwarePWM(pwm_channel=chann, hz=int(PWM_CLOCK))
+        State.PWM.start(100)
 else:
     if PWM_PIN and not HardwarePWM:
         logger.warning('PWM requested but HardwarePWM library not found')
@@ -455,14 +464,14 @@ else:
 DISPLAY_WIDTH = int(config["DISPLAY"]["WIDTH"])
 DISPLAY_HEIGHT = int(config["DISPLAY"]["HEIGHT"])
 
-if device:
-    DISPLAY_WIDTH = device.width
-    DISPLAY_HEIGHT = device.height
+if State.DEVICE:
+    DISPLAY_WIDTH = State.DEVICE.width
+    DISPLAY_HEIGHT = State.DEVICE.height
     logger.info(f"Overriding DISPLAY_WIDTH/HEIGHT from luma device: {DISPLAY_WIDTH}x{DISPLAY_HEIGHT}")
 
 SURFACE_WIDTH = int(config["DISPLAY"]["WIDTH"])
 SURFACE_HEIGHT = int(config["DISPLAY"]["HEIGHT"])
-USE_NATIVE = device is not None
+USE_NATIVE = State.DEVICE is not None
 
 # --- 9. Input Device Discovery ---
 INPUT_DEVICE = None
@@ -555,12 +564,12 @@ COLOR_LIST = [BLUE,
               (BLUE[0], 100, 255)]
 
 # Buffers
-display_surf = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
-composition_surf = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
-dynamic_surf = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), (0, 0, 0, 0))
-time_surf = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), (0, 0, 0, 0))
-mouse_surf = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), (0, 0, 0, 0))
-weather_surf = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
+State.DISPLAY_SURF = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
+State.COMPOSITION_SURF = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
+State.DYNAMIC_SURF = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), (0, 0, 0, 0))
+State.TIME_SURF = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), (0, 0, 0, 0))
+State.MOUSE_SURF = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), (0, 0, 0, 0))
+State.WEATHER_SURF = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
 
 clock = pygame.time.Clock()
 
@@ -569,10 +578,10 @@ load_theme(config["THEME"])
 
 
 def quit_all():
-    if device:
+    if State.DEVICE:
         try:
-            device.hide()
-            device.clear()
+            State.DEVICE.hide()
+            State.DEVICE.clear()
         except Exception:
             pass
 
@@ -584,8 +593,8 @@ def quit_all():
         except Exception:
             pass
 
-    if PWM_PIN:
-        pwm.stop()
+    if State.PWM:
+        State.PWM.stop()
         backlight_path = "/sys/class/backlight/soc:backlight/brightness"
         if os.path.exists(backlight_path):
             os.system(f"echo 1 | sudo tee {backlight_path}")
@@ -593,9 +602,7 @@ def quit_all():
     pygame.display.quit()
     pygame.quit()
 
-    global THREADS
-
-    for thread in THREADS:
+    for thread in State.THREADS:
         logger.info(f'Thread killed {thread}')
         thread.cancel()
         thread.join()
@@ -637,27 +644,25 @@ class Particles(object):
             particle_list.append([x, y, w, h, speed, color, direct])
         return particle_list
 
-    def move(self, img, particle_list):
+    def move(self, img: Image.Image, particle_list: list) -> None:
         # Clear the particle surface efficiently instead of re-allocating
         self.image.paste((0,0,0,0), [0, 0, self.size, self.size])
 
-        if not PRECIPTYPE == config['LOCALE']['PRECIP_STR']:
+        if not State.PRECIP_TYPE == config['LOCALE']['PRECIP_STR']:
             for i in range(len(particle_list)):
-                particle = particle_list[i]
-
                 particle = particle_list[i]
                 x, y, w, h, speed, color, direct = particle
 
                 # Draw the snow flake
-                if PRECIPTYPE == config['LOCALE']['RAIN_STR']:
+                if State.PRECIP_TYPE == config['LOCALE']['RAIN_STR']:
                     self.draw.rectangle([x, y, x + w, y + h], fill=color)
                 else:
-                    self.draw.rectangle([x, y, x + 2, y + 2], fill=PRECIPCOLOR)
+                    self.draw.rectangle([x, y, x + 2, y + 2], fill=State.PRECIP_COLOR)
 
                 # Move the snow flake down one pixel
-                particle_list[i][1] += speed if PRECIPTYPE == config['LOCALE']['RAIN_STR'] else 1
+                particle_list[i][1] += speed if State.PRECIP_TYPE == config['LOCALE']['RAIN_STR'] else 1
                 if random.choice([True, False]):
-                    if PRECIPTYPE == config['LOCALE']['SNOW_STR']:
+                    if State.PRECIP_TYPE == config['LOCALE']['SNOW_STR']:
                         particle_list[i][0] += 1 if direct else 0
 
                 # If the snow flake has moved off the bottom of the screen
@@ -779,20 +784,21 @@ class DrawImage:
         ICON_CACHE[cache_key] = self.image
 
     @staticmethod
-    def fill(image, fillcolor: tuple):
+    def fill(image: Image.Image, fillcolor: tuple) -> Image.Image:
         """converts the color on an mono colored icon using PIL"""
         if image.mode != 'RGBA':
             image = image.convert('RGBA')
 
-        data = image.getdata()
-        new_data = []
+        # Use image.load() for faster and modern pixel access (avoids getdata deprecation)
+        pixels = image.load()
+        width, height = image.size
         r, g, b = fillcolor
-        for item in data:
-            if item[3] > 5:
-                new_data.append((r, g, b, item[3]))
-            else:
-                new_data.append(item)
-        image.putdata(new_data)
+
+        for y in range(height):
+            for x in range(width):
+                item = pixels[x, y]
+                if item[3] > 5:
+                    pixels[x, y] = (r, g, b, item[3])
         return image
 
     def left(self, offset=0):
@@ -869,6 +875,8 @@ STATS_Y = 220 # Moved up from 235
 MOON_Y = 285 # Moved up from 295
 FORECAST_Y = 350 # Moved up from 360
 STATUS_AXIS_Y = 460
+ANIME_AXIS_X = 10
+ANIME_AXIS_Y = 415
 
 # Component Sizes
 HERO_ICON_SIZE = 95
@@ -903,8 +911,13 @@ def centered(size):
 class Update(object):
 
     @staticmethod
-    def fetch_hybrid_data():
-        """Fetches data from OWM and Open-Meteo and returns fused results."""
+    def fetch_hybrid_data() -> dict:
+        """
+        Fetches data from OWM and Open-Meteo and returns fused results.
+
+        Returns:
+            dict: The fused weather data in the internal application format.
+        """
         # 1. Fetch Current Weather from OpenWeatherMap (Nowcasting)
         owm_key = config.get('OPENWEATHERMAP_API_KEY')
         owm_data = None
@@ -945,8 +958,17 @@ class Update(object):
         return Update.transform_hybrid_data(om_data, owm_data)
 
     @staticmethod
-    def transform_hybrid_data(om_data, owm_data=None):
-        """Fuses raw API responses into the application's internal format."""
+    def transform_hybrid_data(om_data: dict, owm_data: dict = None) -> dict:
+        """
+        Fuses raw API responses into the application's internal format.
+
+        Args:
+            om_data (dict): Raw JSON response from Open-Meteo.
+            owm_data (dict, optional): Raw JSON response from OpenWeatherMap. Defaults to None.
+
+        Returns:
+            dict: The transformed weather data structure.
+        """
         current = om_data['current']
         daily = om_data['daily']
 
@@ -997,111 +1019,230 @@ class Update(object):
         return transformed
 
     @staticmethod
-    def update_json():
+    def update_json() -> None:
         """Timer-based background weather update."""
-        if PWM_PIN:
-            pwm.change_duty_cycle(get_brightness())
+        if State.PWM:
+            State.PWM.change_duty_cycle(get_brightness())
 
-        global THREADS, CONNECTION_ERROR, CONNECTION
         thread = threading.Timer(config["TIMER"]["UPDATE"], Update.update_json)
         thread.start()
-        THREADS.append(thread)
+        State.THREADS.append(thread)
 
-        CONNECTION = pygame.time.get_ticks() + 1500
+        State.CONNECTION_EXPIRY = pygame.time.get_ticks() + 1500
 
         try:
             transformed = Update.fetch_hybrid_data()
             with open(LOG_PATH + 'latest_weather.json', 'w+') as f:
                 json.dump(transformed, f, indent=2, sort_keys=True)
             logger.info('Weather update successful, json saved.')
-            CONNECTION_ERROR = False
+            State.CONNECTION_ERROR = False
         except Exception as e:
-            CONNECTION_ERROR = True
+            State.CONNECTION_ERROR = True
             logger.error(f'Update failed: {e}')
 
     @staticmethod
-    def read_json():
+    def read_json() -> None:
         """Timer-based background JSON reload."""
-        global THREADS, JSON_DATA, REFRESH_ERROR, READING
         thread = threading.Timer(config["TIMER"]["RELOAD"], Update.read_json)
         thread.start()
-        THREADS.append(thread)
+        State.THREADS.append(thread)
 
-        READING = pygame.time.get_ticks() + 1500
+        State.READING_EXPIRY = pygame.time.get_ticks() + 1500
 
         try:
             with open(LOG_PATH + 'latest_weather.json', 'r') as f:
-                JSON_DATA = json.load(f)
-            REFRESH_ERROR = False
+                State.JSON_DATA = json.load(f)
+            State.REFRESH_ERROR = False
         except (IOError, json.JSONDecodeError, ValueError, KeyError) as read_ex:
-            REFRESH_ERROR = True
+            State.REFRESH_ERROR = True
             logger.warning(f'Read failed: {read_ex}')
 
         Update.icon_path()
 
     @staticmethod
-    def icon_path():
+    def icon_path() -> None:
         """Updates the current weather icon based on loaded JSON data."""
-        global WEATHERICON, UPDATING
-        if not JSON_DATA: return
+        if not State.JSON_DATA: return
 
         try:
-            icon = JSON_DATA['current']['data'][0]['weather']['icon']
+            icon = State.JSON_DATA['current']['data'][0]['weather']['icon']
         except (KeyError, IndexError):
             icon = 'unknown'
 
         if os.path.isfile(ICON_PATH + icon + '.png'):
-            WEATHERICON = icon
+            State.WEATHER_ICON = icon
         else:
-            WEATHERICON = 'unknown'
+            State.WEATHER_ICON = 'unknown'
 
-        global PATH_ERROR
-        PATH_ERROR = (WEATHERICON == 'unknown')
+        State.PATH_ERROR = (State.WEATHER_ICON == 'unknown')
         Update.get_precip_type()
 
     @staticmethod
-    def get_precip_type():
+    def get_precip_type() -> None:
         """Determines active or forecasted precipitation type for UI status display."""
-        global JSON_DATA, PRECIPCOLOR, PRECIPTYPE
-        if not JSON_DATA: return
+        if not State.JSON_DATA: return
 
         try:
-            curr = JSON_DATA['current']['data'][0]
-            daily = JSON_DATA['daily']['data'][0]
+            curr = State.JSON_DATA['current']['data'][0]
+            daily = State.JSON_DATA['daily']['data'][0]
             current_precip = float(curr.get('precip', 0))
             pop, daily_rain, daily_snow = int(daily['pop']), float(daily['precip']), float(daily['snow'])
 
             if current_precip > 0:
                 is_rain = daily_rain >= daily_snow
-                PRECIPTYPE = config['LOCALE']['RAIN_STR' if is_rain else 'SNOW_STR']
-                PRECIPCOLOR = BLUE if is_rain else WHITE
+                State.PRECIP_TYPE = config['LOCALE']['RAIN_STR' if is_rain else 'SNOW_STR']
+                State.PRECIP_COLOR = BLUE if is_rain else WHITE
                 logger.info(f'Nowcasting active precip: {current_precip}mm')
                 Update.create_surface()
                 return
 
             if pop == 0:
-                PRECIPTYPE, PRECIPCOLOR = config['LOCALE']['PRECIP_STR'], GREEN
+                State.PRECIP_TYPE, State.PRECIP_COLOR = config['LOCALE']['PRECIP_STR'], GREEN
             else:
                 is_rain = daily_rain > daily_snow
-                PRECIPTYPE = config['LOCALE']['RAIN_STR' if is_rain else 'SNOW_STR']
-                PRECIPCOLOR = BLUE if is_rain else WHITE
+                State.PRECIP_TYPE = config['LOCALE']['RAIN_STR' if is_rain else 'SNOW_STR']
+                State.PRECIP_COLOR = BLUE if is_rain else WHITE
         except (KeyError, IndexError, TypeError):
-            PRECIPTYPE, PRECIPCOLOR = config['LOCALE']['PRECIP_STR'], GREEN
+            State.PRECIP_TYPE, State.PRECIP_COLOR = config['LOCALE']['PRECIP_STR'], GREEN
 
-        logger.info(f'update PRECIPTYPE to: {PRECIPTYPE}')
+        logger.info(f'update PRECIP_TYPE to: {State.PRECIP_TYPE}')
         Update.create_surface()
 
     @staticmethod
-    def create_surface():
-        """Main rendering method for the weather and control panels."""
-        if not JSON_DATA: return
+    def _draw_status_indicators(img: Image.Image) -> None:
+        """Draws the status icons (WiFi, Refresh, Path) in the top-right corner."""
+        draw_status(img, 'wifi', RED if State.CONNECTION_ERROR else GREEN, 2)
+        draw_status(img, 'refresh', RED if State.REFRESH_ERROR else GREEN, 1)
+        draw_status(img, 'path', RED if State.PATH_ERROR else GREEN, 0)
 
-        global weather_surf, UPDATING, weather_dirty
+    @staticmethod
+    def _draw_hero_area(draw: ImageDraw.Draw, img: Image.Image, curr: dict, temp_unit: str) -> tuple:
+        """
+        Draws the main weather icon, temperature, and description.
+
+        Returns:
+            tuple: The (x, y) starting position of the text block for vertical alignment.
+        """
+        temp_val = str(int(curr['temp']))
+        unit_str = temp_unit
+
+        # Get actual dimensions for both parts
+        temp_bbox = TEMP_FONT.getbbox(temp_val)
+        temp_w, temp_h = temp_bbox[2] - temp_bbox[0], temp_bbox[3] - temp_bbox[1]
+
+        unit_bbox = FONT_BIG_BOLD.getbbox(unit_str)
+        unit_w = unit_bbox[2] - unit_bbox[0]
+
+        desc_str = curr['weather']['description']
+        desc_bbox = FONT_SMALL.getbbox(desc_str)
+        desc_w, desc_h = desc_bbox[2] - desc_bbox[0], desc_bbox[3] - desc_bbox[1]
+
+        hero_gap = 15
+        total_text_w = temp_w + 5 + unit_w
+        total_hero_w = HERO_ICON_SIZE + hero_gap + max(total_text_w, desc_w)
+        start_x = (SURFACE_WIDTH - total_hero_w) // 2
+
+        DrawImage(img, images[State.WEATHER_ICON], HERO_Y, size=HERO_ICON_SIZE).left(start_x)
+        text_block_x = start_x + HERO_ICON_SIZE + hero_gap
+
+        text_gap = 8
+        total_text_h = temp_h + text_gap + desc_h
+        text_start_y = HERO_Y + (HERO_ICON_SIZE - total_text_h) // 2
+
+        # Draw temp value and unit
+        temp_x = text_block_x - temp_bbox[0]
+        DrawString(draw, temp_val, TEMP_FONT, ORANGE, text_start_y - 15).left(temp_x)
+        DrawString(draw, unit_str, FONT_BIG_BOLD, ORANGE, text_start_y - 5).left(temp_x + temp_w + 5)
+
+        # Draw description
+        DrawString(draw, desc_str, FONT_SMALL, GREEN, text_start_y + temp_h + 10).left(temp_x)
+
+        return (temp_x, temp_h, text_start_y)
+
+    @staticmethod
+    def _draw_stats_grid(draw: ImageDraw.Draw, img: Image.Image, curr: dict, daily: list, temp_unit: str) -> None:
+        """Draws the 3x2 grid of weather statistics."""
+        grid_y = STATS_Y
+        row_h = 30
+        col_w = SURFACE_WIDTH // 3
+        c1, c2, c3 = 10, col_w + 10, (col_w * 2) + 10
+
+        df_sun = theme["DATE_FORMAT"]["SUNRISE_SUNSET"]
+        sunrise = convert_timestamp(daily[0]['sunrise_ts'], df_sun)
+        sunset = convert_timestamp(daily[0]['sunset_ts'], df_sun)
+
+        # Row 1: Humidity | Rain | Sunrise
+        DrawImage(img, images['humidity'], grid_y, size=14).left(c1)
+        DrawString(draw, f"{int(curr['rh'])}%", FONT_STD_BOLD, BLUE, grid_y).left(c1 + 18)
+        DrawString(draw, f"R:{daily[0]['pop']}%", FONT_STD_BOLD, State.PRECIP_COLOR, grid_y).left(c2)
+        DrawImage(img, images['sunrise'], grid_y, size=14).left(c3)
+        DrawString(draw, sunrise, FONT_STD_BOLD, MAIN_FONT_COLOR, grid_y).left(c3 + 18)
+
+        # Row 2: Wind | Feels Like | Sunset
+        grid_y += row_h
+        wind_val = f"{curr['wind_cdir']} {int(curr['wind_spd'])}"
+        DrawString(draw, f"W:{wind_val}", FONT_STD_BOLD, VIOLET, grid_y).left(c1)
+        DrawString(draw, f"FL:{int(curr['app_temp'])}{temp_unit}", FONT_STD_BOLD, YELLOW, grid_y).left(c2)
+        DrawImage(img, images['sunset'], grid_y, size=14).left(c3)
+        DrawString(draw, sunset, FONT_STD_BOLD, MAIN_FONT_COLOR, grid_y).left(c3 + 18)
+
+    @staticmethod
+    def _draw_forecast(draw: ImageDraw.Draw, img: Image.Image, daily: list) -> None:
+        """Draws the 3-day weather forecast."""
+        df_forecast = theme["DATE_FORMAT"]["FORECAST_DAY"]
+        for i in range(3):
+            d = daily[i+1]
+            ts = convert_timestamp(time.mktime(time.strptime(d['datetime'], '%Y-%m-%d')), df_forecast)
+            min_max = f"{int(d['low_temp'])}|{int(d['high_temp'])}"
+            idx = [FORECAST_INDEX1, FORECAST_INDEX2, FORECAST_INDEX3][i]
+
+            DrawString(draw, ts, FONT_STD_BOLD, MAIN_FONT_COLOR, FORECAST_Y).center(FORECAST_SLICES, idx)
+            DrawImage(img, images.get(d['weather']['icon'], images['unknown']), FORECAST_Y + 18, size=FORECAST_ICON_SIZE).center(FORECAST_SLICES, idx)
+            DrawString(draw, min_max, FONT_STD_BOLD, ORANGE, FORECAST_Y + 18 + FORECAST_ICON_SIZE).center(FORECAST_SLICES, idx)
+
+    @staticmethod
+    def _draw_lcd_control_panel(draw: ImageDraw.Draw) -> None:
+        """Draws the LCD input selection interface."""
+        DrawString(draw, "LCD Input Control", FONT_BIG_BOLD, MAIN_FONT_COLOR, HEADER_Y).center(1, 0)
+        if State.SWITCHING_INPUT:
+            DrawString(draw, "Switching Input...", FONT_BIG_BOLD, YELLOW, 170).center(1, 0)
+        else:
+            btns = ["HDMI", "DP", "USB-C"]
+            header_space, footer_space = 80, 80
+            btn_h = (SURFACE_HEIGHT - header_space - footer_space) // len(btns)
+            for i, txt in enumerate(btns):
+                y_t = header_space + (i * btn_h)
+                if State.HOVERED_BUTTON == i:
+                    draw.rectangle([20, y_t + 5, SURFACE_WIDTH - 20, y_t + btn_h - 5], fill=WHITE)
+                elif State.LAST_INPUT_INDEX == i:
+                    draw.rectangle([20, y_t + 5, SURFACE_WIDTH - 20, y_t + btn_h - 5], outline=ORANGE, width=3)
+
+                text_color = BLACK if State.HOVERED_BUTTON == i else WHITE
+                draw.text((SURFACE_WIDTH // 2, y_t + btn_h // 2), txt, font=FONT_HUGE_BOLD, fill=text_color, anchor="mm")
+
+    @staticmethod
+    def _draw_footer(draw: ImageDraw.Draw) -> None:
+        """Draws the footer status bar with page indicators and IP address."""
+        dot_y, dot_spacing, start_x = STATUS_AXIS_Y + 5, 15, 20
+        for i in range(State.MAX_PANELS):
+            color = WHITE if i == State.CURRENT_PANEL else DARK_GRAY
+            draw.ellipse([start_x + i * dot_spacing - 3, dot_y - 3, start_x + i * dot_spacing + 3, dot_y + 3], fill=color)
+
+        DrawString(draw, extract_ip(), FONT_SMALL_BOLD, MAIN_FONT_COLOR, STATUS_AXIS_Y - 5).center(1, 0)
+
+        if config["DISPLAY"]["SHOW_API_STATS"]:
+            calls = State.JSON_DATA.get('stats', {}).get('calls_remaining', 'N/A')
+            DrawString(draw, str(calls), FONT_SMALL_BOLD, BLUE, STATUS_AXIS_Y).left(10)
+
+    @staticmethod
+    def create_surface() -> Image.Image:
+        """Main rendering method for the weather and control panels."""
+        if not State.JSON_DATA: return
 
         # Handle Dynamic Theme Switching
         if config.get('DYNAMIC_THEME'):
             try:
-                daily = JSON_DATA['daily']['data'][0]
+                daily = State.JSON_DATA['daily']['data'][0]
                 now = time.time()
                 is_day = daily['sunrise_ts'] <= now <= daily['sunset_ts']
                 new_theme = config['DAY_THEME'] if is_day else config['NIGHT_THEME']
@@ -1114,164 +1255,61 @@ class Update(object):
 
         if GRID_SIZE: draw_grid(new_img)
 
-        # Status Indicators (top-right)
-        draw_status(new_img, 'wifi', RED if CONNECTION_ERROR else GREEN, 2)
-        draw_status(new_img, 'refresh', RED if REFRESH_ERROR else GREEN, 1)
-        draw_status(new_img, 'path', RED if PATH_ERROR else GREEN, 0)
+        # 1. Status Indicators
+        Update._draw_status_indicators(new_img)
 
-        if CURRENT_PANEL == 0:
+        if State.CURRENT_PANEL == 0:
             # --- Panel 0: Modern Dashboard Layout ---
             try:
-                curr, daily = JSON_DATA['current']['data'][0], JSON_DATA['daily']['data']
+                curr, daily = State.JSON_DATA['current']['data'][0], State.JSON_DATA['daily']['data']
                 temp_unit = '°C' if METRIC else '°F'
 
-                # 1. Header: City Only (Date/Time is in time_layer)
+                # Header: City Only
                 DrawString(draw, curr['city_name'], FONT_STD_BOLD, GREEN, TITLE_Y).center(1, 0)
 
-                # 2. Hero Area: Big Icon & Temp (Precise Alignment & Centering)
-                temp_val = str(int(curr['temp']))
-                # Use standard font for the unit to ensure it looks professional
-                unit_str = temp_unit
+                # Hero Area
+                Update._draw_hero_area(draw, new_img, curr, temp_unit)
 
-                # Get actual dimensions for both parts
-                temp_bbox = TEMP_FONT.getbbox(temp_val)
-                temp_w = temp_bbox[2] - temp_bbox[0]
-                temp_h = temp_bbox[3] - temp_bbox[1]
+                # Stats Grid
+                Update._draw_stats_grid(draw, new_img, curr, daily, temp_unit)
 
-                unit_bbox = FONT_BIG_BOLD.getbbox(unit_str)
-                unit_w = unit_bbox[2] - unit_bbox[0]
-
-                desc_str = curr['weather']['description']
-                desc_bbox = FONT_SMALL.getbbox(desc_str)
-                desc_w = desc_bbox[2] - desc_bbox[0]
-                desc_h = desc_bbox[3] - desc_bbox[1]
-
-                hero_gap = 15
-                total_text_w = temp_w + 5 + unit_w
-                total_hero_w = HERO_ICON_SIZE + hero_gap + max(total_text_w, desc_w)
-                # Center the whole assembly on screen
-                start_x = (SURFACE_WIDTH - total_hero_w) // 2
-
-                DrawImage(new_img, images[WEATHERICON], HERO_Y, size=HERO_ICON_SIZE).left(start_x)
-
-                # Right part text block start
-                text_block_x = start_x + HERO_ICON_SIZE + hero_gap
-
-                # Vertical centering relative to the icon
-                text_gap = 8
-                total_text_h = temp_h + text_gap + desc_h
-                text_start_y = HERO_Y + (HERO_ICON_SIZE - total_text_h) // 2
-
-                # Draw temp value (Audiowide) and unit (Standard)
-                temp_x = text_block_x - temp_bbox[0]
-                DrawString(draw, temp_val, TEMP_FONT, ORANGE, text_start_y - 15).left(temp_x)
-                DrawString(draw, unit_str, FONT_BIG_BOLD, ORANGE, text_start_y - 5).left(temp_x + temp_w + 5)
-
-                # Draw description below
-                DrawString(draw, desc_str, FONT_SMALL, GREEN, text_start_y + temp_h + 10).left(temp_x)
-                # 3. Combined Stats Grid (2 rows x 3 cols) - Perfectly Divided
-                grid_y = STATS_Y
-                row_h = 30 # Increased from 24
-                # Divide screen into 3 equal parts
-                col_w = SURFACE_WIDTH // 3
-                c1, c2, c3 = 10, col_w + 10, (col_w * 2) + 10
-
-                df_sun = theme["DATE_FORMAT"]["SUNRISE_SUNSET"]
-                sunrise = convert_timestamp(daily[0]['sunrise_ts'], df_sun)
-                sunset = convert_timestamp(daily[0]['sunset_ts'], df_sun)
-
-                # Row 1: Humidity | Rain | Sunrise
-                DrawImage(new_img, images['humidity'], grid_y, size=14).left(c1)
-                DrawString(draw, f"{int(curr['rh'])}%", FONT_STD_BOLD, BLUE, grid_y).left(c1 + 18)
-                DrawString(draw, f"R:{daily[0]['pop']}%", FONT_STD_BOLD, PRECIPCOLOR, grid_y).left(c2)
-                DrawImage(new_img, images['sunrise'], grid_y, size=14).left(c3)
-                DrawString(draw, sunrise, FONT_STD_BOLD, MAIN_FONT_COLOR, grid_y).left(c3 + 18)
-
-                # Row 2: Wind | Feels Like | Sunset
-                grid_y += row_h
-                wind_val = f"{curr['wind_cdir']} {int(curr['wind_spd'])}"
-                DrawString(draw, f"W:{wind_val}", FONT_STD_BOLD, VIOLET, grid_y).left(c1)
-                DrawString(draw, f"FL:{int(curr['app_temp'])}{temp_unit}", FONT_STD_BOLD, YELLOW, grid_y).left(c2)
-                DrawImage(new_img, images['sunset'], grid_y, size=14).left(c3)
-                DrawString(draw, sunset, FONT_STD_BOLD, MAIN_FONT_COLOR, grid_y).left(c3 + 18)
-
-                # 4. Moon Phase (Centered below grid)
+                # Moon Phase
                 draw_moon_layer(new_img, MOON_Y, MOONICON_SIZE)
-                # 5. 3-Day Forecast
-                df_forecast = theme["DATE_FORMAT"]["FORECAST_DAY"]
-                for i in range(3):
-                    d = daily[i+1]
-                    ts = convert_timestamp(time.mktime(time.strptime(d['datetime'], '%Y-%m-%d')), df_forecast)
-                    min_max = f"{int(d['low_temp'])}|{int(d['high_temp'])}"
-                    idx = [FORECAST_INDEX1, FORECAST_INDEX2, FORECAST_INDEX3][i]
 
-                    DrawString(draw, ts, FONT_STD_BOLD, MAIN_FONT_COLOR, FORECAST_Y).center(FORECAST_SLICES, idx)
-                    DrawImage(new_img, images.get(d['weather']['icon'], images['unknown']), FORECAST_Y + 18, size=FORECAST_ICON_SIZE).center(FORECAST_SLICES, idx)
-                    DrawString(draw, min_max, FONT_STD_BOLD, ORANGE, FORECAST_Y + 18 + FORECAST_ICON_SIZE).center(FORECAST_SLICES, idx)
-
-
+                # Forecast
+                Update._draw_forecast(draw, new_img, daily)
 
             except Exception as e:
                 logger.warning(f"Weather rendering failed: {e}")
                 DrawString(draw, "Weather Data Unavailable", FONT_BIG_BOLD, RED, 100).center(1, 0)
 
-        elif CURRENT_PANEL == 1:
+        elif State.CURRENT_PANEL == 1:
             # --- Panel 1: LCD Input Control ---
-            DrawString(draw, "LCD Input Control", FONT_BIG_BOLD, MAIN_FONT_COLOR, HEADER_Y).center(1, 0)
-            if SWITCHING_INPUT:
-                DrawString(draw, "Switching Input...", FONT_BIG_BOLD, YELLOW, 170).center(1, 0)
-            else:
-                btns = ["HDMI", "DP", "USB-C"]
-                header_space, footer_space = 80, 80
-                btn_h = (SURFACE_HEIGHT - header_space - footer_space) // len(btns)
-                for i, txt in enumerate(btns):
-                    y_t = header_space + (i * btn_h)
-                    # Highlight if HOVERED
-                    if HOVERED_BUTTON == i:
-                        draw.rectangle([20, y_t + 5, SURFACE_WIDTH - 20, y_t + btn_h - 5], fill=WHITE)
-                    # Indicate if this is the ACTIVE hardware input
-                    elif LAST_INPUT_INDEX == i:
-                        draw.rectangle([20, y_t + 5, SURFACE_WIDTH - 20, y_t + btn_h - 5], outline=ORANGE, width=3)
+            Update._draw_lcd_control_panel(draw)
 
-                    text_color = BLACK if HOVERED_BUTTON == i else WHITE
-                    draw.text((SURFACE_WIDTH // 2, y_t + btn_h // 2), txt, font=FONT_HUGE_BOLD, fill=text_color, anchor="mm")
+        # 2. Footer
+        Update._draw_footer(draw)
 
+        State.WEATHER_SURF, State.WEATHER_DIRTY = new_img, True
+        State.THREADS = [t for t in State.THREADS if t.is_alive()]
+        State.UPDATING_EXPIRY = pygame.time.get_ticks() + 1500
+        return State.WEATHER_SURF
 
-        # 6. Footer: Status Bar (Dots and IP)
-        # Draw Dots on the far left
-        dot_y = STATUS_AXIS_Y + 5 # Moved up slightly
-        dot_spacing = 15
-        start_x = 20
-        for i in range(MAX_PANELS):
-            color = WHITE if i == CURRENT_PANEL else DARK_GRAY
-            draw.ellipse([start_x + i * dot_spacing - 3, dot_y - 3, start_x + i * dot_spacing + 3, dot_y + 3], fill=color)
-
-        DrawString(draw, extract_ip(), FONT_SMALL_BOLD, MAIN_FONT_COLOR, STATUS_AXIS_Y - 5).center(1, 0)
-
-        if config["DISPLAY"]["SHOW_API_STATS"]:
-            calls = JSON_DATA.get('stats', {}).get('calls_remaining', 'N/A')
-            DrawString(draw, str(calls), FONT_SMALL_BOLD, BLUE, STATUS_AXIS_Y).left(10)
-        weather_surf, weather_dirty = new_img, True
-        global THREADS
-        THREADS = [t for t in THREADS if t.is_alive()]
-        UPDATING = pygame.time.get_ticks() + 1500
-        return weather_surf
 
     @staticmethod
-    def initialize_hardware():
+    def initialize_hardware() -> None:
         """Performs one-time hardware discovery (e.g. monitor input state)."""
-        global LAST_INPUT_INDEX
-        if LAST_INPUT_INDEX is None:
+        if State.LAST_INPUT_INDEX is None:
             val = get_physical_monitor_input_value()
             if val is not None:
                 for i, inp in enumerate(MONITOR_INPUTS):
                     if inp['value'] == val:
-                        LAST_INPUT_INDEX = i
+                        State.LAST_INPUT_INDEX = i
                         logger.info(f"Initial monitor input detected as {inp['name']}")
                         break
 
     @staticmethod
-    def run():
+    def run() -> None:
         # First-time fetch synchronously to ensure we have data immediately
         Update.initialize_hardware()
         try:
@@ -1345,26 +1383,23 @@ def draw_grid(img):
         for y in range(0, SURFACE_HEIGHT, blockSize):
             draw.rectangle([x, y, x + blockSize, y + blockSize], outline=WHITE)
 
-def draw_time_layer():
-    global last_time_string, last_date_string
-
+def draw_time_layer() -> bool:
     timestamp = time.time()
 
     date_day_string = convert_timestamp(timestamp, theme["DATE_FORMAT"]["DATE"])
     date_time_string = convert_timestamp(timestamp, theme["DATE_FORMAT"]["TIME"])
 
-    if date_day_string == last_date_string and date_time_string == last_time_string:
+    if date_day_string == State.LAST_DATE_STR and date_time_string == State.LAST_TIME_STR:
         return False
 
-    last_date_string = date_day_string
-    last_time_string = date_time_string
-    time_surf_dirty = True
+    State.LAST_DATE_STR = date_day_string
+    State.LAST_TIME_STR = date_time_string
 
     logger.debug(f'Day: {date_day_string}')
     logger.debug(f'Time: {date_time_string}')
 
-    time_surf.paste((0, 0, 0, 0), [0, 0, SURFACE_WIDTH, SURFACE_HEIGHT])
-    draw = ImageDraw.Draw(time_surf)
+    State.TIME_SURF.paste((0, 0, 0, 0), [0, 0, SURFACE_WIDTH, SURFACE_HEIGHT])
+    draw = ImageDraw.Draw(State.TIME_SURF)
 
 
     if PORTRAIT_MODE:
@@ -1473,34 +1508,32 @@ def draw_wind_layer(img, angle, y):
     logger.debug(f'wind direction: {angle}')
 
 
-def draw_statusbar():
-    global CONNECTION, READING, UPDATING, last_status_state
-
-    current_state = (CONNECTION is not None, READING is not None, UPDATING is not None)
+def draw_statusbar() -> bool:
+    current_state = (State.CONNECTION_EXPIRY is not None, State.READING_EXPIRY is not None, State.UPDATING_EXPIRY is not None)
 
     # Only skip redrawing if no animation/FPS and the status states haven't changed
-    if not ANIMATION and not SHOW_FPS and current_state == last_status_state:
+    if not ANIMATION and not SHOW_FPS and current_state == State.LAST_STATUS_STATE:
         return False
 
-    last_status_state = current_state
+    State.LAST_STATUS_STATE = current_state
 
-    # Clear the dynamic surface (called here now to handle status bar and potentially particles)
-    dynamic_surf.paste((0, 0, 0, 0), [0, 0, SURFACE_WIDTH, SURFACE_HEIGHT])
+    # Clear the dynamic surface
+    State.DYNAMIC_SURF.paste((0, 0, 0, 0), [0, 0, SURFACE_WIDTH, SURFACE_HEIGHT])
 
-    if CONNECTION:
-        draw_status(dynamic_surf, 'wifi', BLUE, 2)
-        if pygame.time.get_ticks() >= CONNECTION:
-            CONNECTION = None
+    if State.CONNECTION_EXPIRY:
+        draw_status(State.DYNAMIC_SURF, 'wifi', BLUE, 2)
+        if pygame.time.get_ticks() >= State.CONNECTION_EXPIRY:
+            State.CONNECTION_EXPIRY = None
 
-    if UPDATING:
-        draw_status(dynamic_surf, 'refresh', BLUE, 1)
-        if pygame.time.get_ticks() >= UPDATING:
-            UPDATING = None
+    if State.UPDATING_EXPIRY:
+        draw_status(State.DYNAMIC_SURF, 'refresh', BLUE, 1)
+        if pygame.time.get_ticks() >= State.UPDATING_EXPIRY:
+            State.UPDATING_EXPIRY = None
 
-    if READING:
-        draw_status(dynamic_surf, 'path', BLUE, 0)
-        if pygame.time.get_ticks() >= READING:
-            READING = None
+    if State.READING_EXPIRY:
+        draw_status(State.DYNAMIC_SURF, 'path', BLUE, 0)
+        if pygame.time.get_ticks() >= State.READING_EXPIRY:
+            State.READING_EXPIRY = None
 
     return True
 
@@ -1512,25 +1545,23 @@ def draw_status(img, ind, color, part):
     DrawImage(img, images[ind], STATUS_AXIS_Y, size=15, fillcolor=color).center(parts, part)
 
 
-def draw_fps():
-    draw = ImageDraw.Draw(dynamic_surf)
+def draw_fps() -> None:
+    draw = ImageDraw.Draw(State.DYNAMIC_SURF)
     DrawString(draw, str(int(clock.get_fps())), FONT_SMALL_BOLD, RED, STATUS_AXIS_Y).left(40)
 
 
 # ToDo: make this useful for touch events
-def draw_event(color=RED):
+def draw_event(color=RED) -> None:
 
     pos = pygame.mouse.get_pos()
 
     size = 20
     radius = int(size / 2)
     new_pos = (int(pos[0] - FIT_SCREEN[0] - (radius * ZOOM)), int(pos[1] - FIT_SCREEN[1] - (radius * ZOOM)))
-    DrawImage(mouse_surf, images['circle'], size=size, fillcolor=color).draw_absolut_position(new_pos)
+    DrawImage(State.MOUSE_SURF, images['circle'], size=size, fillcolor=color).draw_absolut_position(new_pos)
 
 
-def loop():
-    global weather_dirty, final_img, display_surf, CURRENT_PANEL, HOVERED_BUTTON
-
+def loop() -> None:
     if INPUT_DEVICE:
         raw_input = RawInputHandler(INPUT_DEVICE)
         raw_input.start()
@@ -1540,7 +1571,7 @@ def loop():
     running = True
 
     # Pre-allocate the final image buffer
-    final_img = Image.new("RGB", (DISPLAY_WIDTH, DISPLAY_HEIGHT), BACKGROUND)
+    State.FINAL_IMG = Image.new("RGB", (DISPLAY_WIDTH, DISPLAY_HEIGHT), BACKGROUND)
 
     # Target FPS: use configured FPS if animation is enabled, otherwise use a very low FPS to save CPU
     TARGET_FPS = FPS if ANIMATION else 5
@@ -1554,20 +1585,20 @@ def loop():
 
     while running:
         # Check idle timeout (60 seconds)
-        if CURRENT_PANEL != 0:
+        if State.CURRENT_PANEL != 0:
             if pygame.time.get_ticks() - last_interaction_time > 60000:
                 logger.info("Panel idle timeout reached. Switching back to Weather Panel.")
-                CURRENT_PANEL = 0
+                State.CURRENT_PANEL = 0
                 Update.create_surface()
 
         any_dirty = False
 
 
         # 1. Update Weather Layer (if dirty)
-        if weather_dirty:
-            display_surf.paste(BACKGROUND, [0, 0, SURFACE_WIDTH, SURFACE_HEIGHT])
-            display_surf.paste(weather_surf, (0, 0), weather_surf)
-            weather_dirty = False
+        if State.WEATHER_DIRTY:
+            State.DISPLAY_SURF.paste(BACKGROUND, [0, 0, SURFACE_WIDTH, SURFACE_HEIGHT])
+            State.DISPLAY_SURF.paste(State.WEATHER_SURF, (0, 0), State.WEATHER_SURF)
+            State.WEATHER_DIRTY = False
             any_dirty = True
 
         # 2. Update Dynamic Layer (Statusbar, Particles, FPS)
@@ -1577,8 +1608,8 @@ def loop():
             draw_fps()
             dynamic_changed = True
 
-        if ANIMATION:
-            my_particles.move(dynamic_surf, my_particles_list)
+        if ANIMATION and State.PARTICLES:
+            State.PARTICLES.move(State.DYNAMIC_SURF, State.PARTICLE_LIST)
             dynamic_changed = True
 
         if dynamic_changed:
@@ -1591,24 +1622,19 @@ def loop():
 
         # 4. Recompose if anything changed
         if any_dirty:
-            # Recompose directly to final_img to avoid redundant copies and conversions
-            # 1. Start with the base weather layer (pre-pasted onto display_surf)
-            # 2. Paste dynamic (status/particles) and time layers
-
             # Use pre-allocated composition_surf to avoid per-frame allocations
-            composition_surf.paste(display_surf, (0, 0))
-            composition_surf.paste(dynamic_surf, (0, 0), dynamic_surf)
-            if CURRENT_PANEL == 0:
-                composition_surf.paste(time_surf, (0, 0), time_surf)
+            State.COMPOSITION_SURF.paste(State.DISPLAY_SURF, (0, 0))
+            State.COMPOSITION_SURF.paste(State.DYNAMIC_SURF, (0, 0), State.DYNAMIC_SURF)
+            if State.CURRENT_PANEL == 0:
+                State.COMPOSITION_SURF.paste(State.TIME_SURF, (0, 0), State.TIME_SURF)
 
             # Re-blit to final_img
-            # Convert to RGB once for the final display
-            final_img.paste(composition_surf.convert("RGB"), FIT_SCREEN)
+            State.FINAL_IMG.paste(State.COMPOSITION_SURF.convert("RGB"), FIT_SCREEN)
 
-            if device:
-                device.display(final_img)
+            if State.DEVICE:
+                State.DEVICE.display(State.FINAL_IMG)
             else:
-                py_image = pygame.image.frombuffer(final_img.tobytes(), final_img.size, "RGB")
+                py_image = pygame.image.frombuffer(State.FINAL_IMG.tobytes(), State.FINAL_IMG.size, "RGB")
                 screen = pygame.display.get_surface()
                 screen.blit(py_image, (0, 0))
                 pygame.display.update()
@@ -1616,18 +1642,16 @@ def loop():
             # Optional screenshot for debugging (enabled via command line or config)
             if '--screenshot' in sys.argv:
                 try:
-                    final_img.save(LOG_PATH + 'screenshot.png')
+                    State.FINAL_IMG.save(LOG_PATH + 'screenshot.png')
                 except Exception:
                     pass
 
         for event in pygame.event.get():
-            if SWITCHING_INPUT:
+            if State.SWITCHING_INPUT:
                 continue
 
             if event.type == pygame.QUIT:
-
                 running = False
-
                 quit_all()
 
             elif event.type == pygame.ACTIVEEVENT:
@@ -1636,10 +1660,9 @@ def loop():
 
             elif event.type == pygame.MOUSEMOTION:
                 last_interaction_time = pygame.time.get_ticks()
-                if CURRENT_PANEL == 1:
+                if State.CURRENT_PANEL == 1:
                     sy = (event.pos[1] - FIT_SCREEN[1])
                     new_hover = None
-                    # Header space is 40, footer space is 40. available_height = SURFACE_HEIGHT - 80
                     available_height = SURFACE_HEIGHT - 80
                     btn_h = available_height // 3
                     if 40 * ZOOM < sy < (40 + btn_h) * ZOOM:
@@ -1649,9 +1672,8 @@ def loop():
                     elif (40 + 2 * btn_h) * ZOOM < sy < (40 + 3 * btn_h) * ZOOM:
                         new_hover = 2
 
-                    global HOVERED_BUTTON
-                    if new_hover != HOVERED_BUTTON:
-                        HOVERED_BUTTON = new_hover
+                    if new_hover != State.HOVERED_BUTTON:
+                        State.HOVERED_BUTTON = new_hover
                         Update.create_surface()
 
             elif event.type == pygame.MOUSEBUTTONDOWN:
@@ -1670,34 +1692,30 @@ def loop():
                     dy = event.pos[1] - swipe_start_pos[1]
                     dist_sq = dx*dx + dy*dy
 
-                    # Threshold for considering it a "drag" rather than a tap
                     DRAG_THRESHOLD = 20
 
-                    if abs(dx) > SWIPE_THRESHOLD and abs(dx) > abs(dy):
+                    if abs(dx) > State.SWIPE_THRESHOLD and abs(dx) > abs(dy):
                         if dx > 0: # Swipe Right -> Previous Panel
-                            CURRENT_PANEL = (CURRENT_PANEL - 1) % MAX_PANELS
+                            State.CURRENT_PANEL = (State.CURRENT_PANEL - 1) % State.MAX_PANELS
                         else: # Swipe Left -> Next Panel
-                            CURRENT_PANEL = (CURRENT_PANEL + 1) % MAX_PANELS
+                            State.CURRENT_PANEL = (State.CURRENT_PANEL + 1) % State.MAX_PANELS
 
-                        logger.info(f"Panel changed to {CURRENT_PANEL}")
+                        logger.info(f"Panel changed to {State.CURRENT_PANEL}")
 
                         # If switching to LCD panel, refresh physical input state
-                        if CURRENT_PANEL == 1:
+                        if State.CURRENT_PANEL == 1:
                             val = get_physical_monitor_input_value()
                             if val is not None:
                                 for i, inp in enumerate(MONITOR_INPUTS):
                                     if inp['value'] == val:
-                                        global LAST_INPUT_INDEX
-                                        LAST_INPUT_INDEX = i
-                                        HOVERED_BUTTON = i # Automatically "select" the active one
+                                        State.LAST_INPUT_INDEX = i
+                                        State.HOVERED_BUTTON = i
                                         break
 
                         Update.create_surface()
                     elif dist_sq < DRAG_THRESHOLD * DRAG_THRESHOLD: # It's a clean tap/click
-                        # Check duration: 0ms <= duration <= 500ms
-                        # This allows quick taps but cancels if held for >0.5s
                         if duration <= 500:
-                            if CURRENT_PANEL == 1:
+                            if State.CURRENT_PANEL == 1:
                                 sy = (event.pos[1] - FIT_SCREEN[1])
                                 available_height = SURFACE_HEIGHT - 80
                                 btn_h = available_height // 3
@@ -1715,21 +1733,17 @@ def loop():
                 last_interaction_time = pygame.time.get_ticks()
 
                 if event.key == pygame.K_ESCAPE:
-
                     running = False
-
                     quit_all()
 
                 elif event.key == pygame.K_SPACE:
                     shot_time = convert_timestamp(time.time(), "%Y-%m-%d %H-%M-%S")
-                    display_surf.save(f'screenshot-{shot_time}.png')
+                    State.DISPLAY_SURF.save(f'screenshot-{shot_time}.png')
                     logger.info(f'Screenshot created at {shot_time}')
 
-        # do it as often as TARGET_FPS configured
         clock.tick(TARGET_FPS)
 
     quit_all()
-
 
 if __name__ == '__main__':
 
@@ -1742,8 +1756,8 @@ if __name__ == '__main__':
     try:
 
         if ANIMATION:
-            my_particles = Particles()
-            my_particles_list = my_particles.create_particle_list()
+            State.PARTICLES = Particles()
+            State.PARTICLE_LIST = State.PARTICLES.create_particle_list()
 
         images = image_factory(ICON_PATH)
 
