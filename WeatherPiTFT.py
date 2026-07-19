@@ -130,7 +130,7 @@ def load_theme(theme_file):
     SMALL_SIZE = int(theme["FONT"]["SMALL_SIZE"] * ZOOM)
     STD_SIZE = int(theme["FONT"]["STD_SIZE"] * ZOOM)
     BIG_SIZE = int(theme["FONT"]["BIG_SIZE"] * ZOOM)
-    HUGE_SIZE = int(BIG_SIZE * 1.9) # Reduced from 2.2 for Audiowide width
+    HUGE_SIZE = int(BIG_SIZE * 2.2) # Reverted to 2.2 for Roboto proportionality
 
     def get_font(name_key, font_size, bold=False):
         font_name = theme["FONT"]["BOLD" if bold else "MEDIUM"]
@@ -146,7 +146,7 @@ def load_theme(theme_file):
     FONT_HUGE_BOLD = get_font("BOLD", HUGE_SIZE, True)
     DATE_FONT = get_font("BOLD", DATE_SIZE, True)
     CLOCK_FONT = get_font("MONO", CLOCK_SIZE)
-    TEMP_FONT = ImageFont.truetype(FONT_PATH + "Audiowide-Regular.ttf", HUGE_SIZE)
+    TEMP_FONT = ImageFont.truetype(FONT_PATH + theme["FONT"]["TEMP"], HUGE_SIZE)
 
 # Temporary setup for initial sizing (ZOOM, PORTRAIT_MODE depend on config but load_theme needs them)
 PORTRAIT_MODE = (int(config["DISPLAY"]["HEIGHT"]) > int(config["DISPLAY"]["WIDTH"]))
@@ -1135,10 +1135,12 @@ class Update(object):
                 DrawString(draw, temp_str, TEMP_FONT, ORANGE, text_start_y - 15).left(text_block_x - temp_bbox[0])
                 DrawString(draw, desc_str, FONT_SMALL, GREEN, text_start_y + temp_h + 10).left(text_block_x - desc_bbox[0])
 
-                # 3. Combined Stats Grid (2 rows x 3 cols) - Ultra Compact
+                # 3. Combined Stats Grid (2 rows x 3 cols) - Perfectly Divided
                 grid_y = STATS_Y
                 row_h = 24
-                c1, c2, c3 = 10, SURFACE_WIDTH // 3 + 5, (SURFACE_WIDTH // 3) * 2 + 5
+                # Divide screen into 3 equal parts
+                col_w = SURFACE_WIDTH // 3
+                c1, c2, c3 = 10, col_w + 10, (col_w * 2) + 10
 
                 df_sun = theme["DATE_FORMAT"]["SUNRISE_SUNSET"]
                 sunrise = convert_timestamp(daily[0]['sunrise_ts'], df_sun)
@@ -1154,7 +1156,7 @@ class Update(object):
                 # Row 2: Wind | Feels Like | Sunset
                 grid_y += row_h
                 wind_val = f"{curr['wind_cdir']} {int(curr['wind_spd'])}"
-                DrawString(draw, f"W:{wind_val}", FONT_SMALL_BOLD, VIOLET, grid_y).left(c1 + 18) # Align with text above
+                DrawString(draw, f"W:{wind_val}", FONT_SMALL_BOLD, VIOLET, grid_y).left(c1)
                 DrawString(draw, f"FL:{int(curr['app_temp'])}{temp_unit}", FONT_SMALL_BOLD, YELLOW, grid_y).left(c2)
                 DrawImage(new_img, images['sunset'], grid_y, size=14).left(c3)
                 DrawString(draw, sunset, FONT_SMALL_BOLD, MAIN_FONT_COLOR, grid_y).left(c3 + 18)

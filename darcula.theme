@@ -25,6 +25,7 @@
     "CLOCK_SIZE": 72,
     "SMALL_SIZE": 14,
     "STD_SIZE": 18,
-    "BIG_SIZE": 32
+    "BIG_SIZE": 32,
+    "TEMP": "Audiowide-Regular.ttf"
   }
 }
