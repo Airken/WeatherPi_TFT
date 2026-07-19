@@ -1013,17 +1013,6 @@ class Update(object):
             REFRESH_ERROR = True
             logger.warning(f'Read failed: {read_ex}')
 
-        # Initialize monitor input state if not yet known
-        global LAST_INPUT_INDEX
-        if LAST_INPUT_INDEX is None:
-            val = get_physical_monitor_input_value()
-            if val is not None:
-                for i, inp in enumerate(MONITOR_INPUTS):
-                    if inp['value'] == val:
-                        LAST_INPUT_INDEX = i
-                        logger.info(f"Initial monitor input detected as {inp['name']}")
-                        break
-
         Update.icon_path()
 
     @staticmethod
@@ -1246,8 +1235,22 @@ class Update(object):
         return weather_surf
 
     @staticmethod
+    def initialize_hardware():
+        """Performs one-time hardware discovery (e.g. monitor input state)."""
+        global LAST_INPUT_INDEX
+        if LAST_INPUT_INDEX is None:
+            val = get_physical_monitor_input_value()
+            if val is not None:
+                for i, inp in enumerate(MONITOR_INPUTS):
+                    if inp['value'] == val:
+                        LAST_INPUT_INDEX = i
+                        logger.info(f"Initial monitor input detected as {inp['name']}")
+                        break
+
+    @staticmethod
     def run():
         # First-time fetch synchronously to ensure we have data immediately
+        Update.initialize_hardware()
         try:
             # 1. OWM Current
             owm_key = config.get('OPENWEATHERMAP_API_KEY')
