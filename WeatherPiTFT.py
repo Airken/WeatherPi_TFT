@@ -140,6 +140,26 @@ WMO_MAPPING = {
     99: ("t05", "Thunderstorm with heavy hail"),
 }
 
+# OpenWeatherMap Condition Codes Mapping
+# https://openweathermap.org/weather-conditions
+OWM_MAPPING = {
+    "Thunderstorm": ("t01", "Thunderstorm"),
+    "Drizzle": ("d01", "Drizzle"),
+    "Rain": ("r01", "Rain"),
+    "Snow": ("s01", "Snow"),
+    "Clear": ("c01", "Clear"),
+    "Clouds": ("c03", "Clouds"),
+    "Mist": ("a05", "Mist"),
+    "Smoke": ("a05", "Smoke"),
+    "Haze": ("a05", "Haze"),
+    "Dust": ("a05", "Dust"),
+    "Fog": ("a05", "Fog"),
+    "Sand": ("a05", "Sand"),
+    "Ash": ("a05", "Ash"),
+    "Squall": ("a05", "Squall"),
+    "Tornado": ("a05", "Tornado"),
+}
+
 locale.setlocale(locale.LC_ALL, (config['LOCALE']['ISO'], 'UTF-8'))
 
 def degree_to_cardinal(d):
@@ -824,24 +844,59 @@ def centered(size):
 class Update(object):
 
     @staticmethod
-    def transform_om_data(om_data):
+    def transform_hybrid_data(om_data, owm_data=None):
         current = om_data['current']
         daily = om_data['daily']
 
+        # Default from Open-Meteo
         icon_code, description = WMO_MAPPING.get(current['weather_code'], ("unknown", "Unknown"))
         suffix = "d" if current['is_day'] else "n"
+
+        city_name = config['CITY_NAME']
+        temp = current['temperature_2m']
+        rh = current['relative_humidity_2m']
+        app_temp = current['apparent_temperature']
+        wind_spd = current['wind_speed_10m']
+        wind_cdir = degree_to_cardinal(current['wind_direction_10m'])
+        icon = f"{icon_code}{suffix}"
+
+        # Override with OpenWeatherMap for "Nowcasting" if available
+        current_precip = 0
+        if owm_data:
+            logger.info("Fusing OWM data for current conditions")
+            city_name = owm_data.get('name', city_name)
+            temp = owm_data['main'].get('temp', temp)
+            rh = owm_data['main'].get('humidity', rh)
+            app_temp = owm_data['main'].get('feels_like', app_temp)
+            wind_spd = owm_data['wind'].get('speed', wind_spd)
+            # Convert wind speed to km/h if metric (OWM returns m/s for metric)
+            if METRIC:
+                wind_spd = wind_spd * 3.6
+            wind_cdir = degree_to_cardinal(owm_data['wind'].get('deg', 0))
+
+            # Current precipitation from OWM
+            if 'rain' in owm_data:
+                current_precip = owm_data['rain'].get('1h', 0)
+            elif 'snow' in owm_data:
+                current_precip = owm_data['snow'].get('1h', 0)
+
+            main_weather = owm_data['weather'][0]['main']
+            owm_icon_info = OWM_MAPPING.get(main_weather, ("unknown", main_weather))
+            icon = f"{owm_icon_info[0]}{suffix}"
+            description = owm_data['weather'][0].get('description', owm_icon_info[1]).capitalize()
 
         transformed = {
             'current': {
                 'data': [{
-                    'city_name': config['CITY_NAME'],
-                    'temp': current['temperature_2m'],
-                    'rh': current['relative_humidity_2m'],
-                    'app_temp': current['apparent_temperature'],
-                    'wind_spd': current['wind_speed_10m'],
-                    'wind_cdir': degree_to_cardinal(current['wind_direction_10m']),
+                    'city_name': city_name,
+                    'temp': temp,
+                    'rh': rh,
+                    'app_temp': app_temp,
+                    'wind_spd': wind_spd,
+                    'wind_cdir': wind_cdir,
+                    'precip': current_precip,
                     'weather': {
-                        'icon': f"{icon_code}{suffix}",
+                        'icon': icon,
                         'description': description
                     }
                 }]
@@ -886,26 +941,47 @@ class Update(object):
         CONNECTION = pygame.time.get_ticks() + 1500  # 1.5 seconds
 
         try:
-            url = "https://api.open-meteo.com/v1/forecast"
-            params = {
+            # 1. Fetch Current Weather from OpenWeatherMap
+            owm_key = config.get('OPENWEATHERMAP_API_KEY')
+            owm_data = None
+            if owm_key and owm_key != "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx":
+                owm_url = "https://api.openweathermap.org/data/2.5/weather"
+                owm_params = {
+                    "lat": config['LATITUDE'],
+                    "lon": config['LONGITUDE'],
+                    "appid": owm_key,
+                    "units": "metric" if METRIC else "imperial"
+                }
+                logger.info(f'fetching current weather from OWM: {owm_url}')
+                owm_res = requests.get(owm_url, params=owm_params, timeout=10)
+                if owm_res.status_code == 200:
+                    owm_data = owm_res.json()
+                else:
+                    logger.warning(f"OWM Fetch Failed ({owm_res.status_code}): {owm_res.text}")
+
+            # 2. Fetch Forecast from Open-Meteo
+            om_url = "https://api.open-meteo.com/v1/forecast"
+            om_params = {
                 "latitude": config['LATITUDE'],
                 "longitude": config['LONGITUDE'],
                 "current": "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m",
                 "daily": "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max,precipitation_sum,snowfall_sum",
                 "timezone": "auto",
+                "models": config.get('OPEN_METEO_MODELS', 'best_match'),
                 "wind_speed_unit": "kmh" if METRIC else "mph",
                 "precipitation_unit": "mm",
                 "temperature_unit": "celsius" if METRIC else "fahrenheit"
             }
 
-            logger.info(f'connecting to server: {url}')
-            response = requests.get(url, params=params, headers=HEADERS)
-            om_data = response.json()
+            logger.info(f'fetching forecast from Open-Meteo: {om_url}')
+            om_res = requests.get(om_url, params=om_params, headers=HEADERS, timeout=10)
+            om_data = om_res.json()
 
             if "error" in om_data:
-                raise ValueError(f"API Error: {om_data.get('reason')}")
+                raise ValueError(f"Open-Meteo Error: {om_data.get('reason')}")
 
-            transformed = Update.transform_om_data(om_data)
+            # 3. Fuse Data
+            transformed = Update.transform_hybrid_data(om_data, owm_data)
 
             with open(LOG_PATH + 'latest_weather.json', 'w+') as outputfile:
                 json.dump(transformed, outputfile, indent=2, sort_keys=True)
@@ -1010,33 +1086,42 @@ class Update(object):
             return
 
         try:
+            # First, check for current "Nowcasting" precipitation
+            current_precip = float(JSON_DATA['current']['data'][0].get('precip', 0))
             pop = int(JSON_DATA['daily']['data'][0]['pop'])
-            rain = float(JSON_DATA['daily']['data'][0]['precip'])
-            snow = float(JSON_DATA['daily']['data'][0]['snow'])
+            daily_rain = float(JSON_DATA['daily']['data'][0]['precip'])
+            daily_snow = float(JSON_DATA['daily']['data'][0]['snow'])
+
+            # If OWM says it's currently raining/snowing, use that
+            if current_precip > 0:
+                # Determine type from daily trend (usually if it's warm enough, it's rain)
+                if daily_rain >= daily_snow:
+                    PRECIPTYPE = config['LOCALE']['RAIN_STR']
+                    PRECIPCOLOR = BLUE
+                else:
+                    PRECIPTYPE = config['LOCALE']['SNOW_STR']
+                    PRECIPCOLOR = WHITE
+                logger.info(f'Nowcasting active precip: {current_precip}mm')
+                Update.create_surface()
+                return
+
+            # Fallback to daily probability
+            if pop == 0:
+                PRECIPTYPE = config['LOCALE']['PRECIP_STR']
+                PRECIPCOLOR = GREEN
+            else:
+                if pop > 0 and daily_rain > daily_snow:
+                    PRECIPTYPE = config['LOCALE']['RAIN_STR']
+                    PRECIPCOLOR = BLUE
+                elif pop > 0 and daily_snow > daily_rain:
+                    PRECIPTYPE = config['LOCALE']['SNOW_STR']
+                    PRECIPCOLOR = WHITE
         except (KeyError, IndexError, TypeError):
             logger.warning("Could not find precipitation data in JSON_DATA")
-            pop = 0
-            rain = 0
-            snow = 0
-
-        if pop == 0:
-
             PRECIPTYPE = config['LOCALE']['PRECIP_STR']
             PRECIPCOLOR = GREEN
 
-        else:
-
-            if pop > 0 and rain > snow:
-
-                PRECIPTYPE = config['LOCALE']['RAIN_STR']
-                PRECIPCOLOR = BLUE
-
-            elif pop > 0 and snow > rain:
-
-                PRECIPTYPE = config['LOCALE']['SNOW_STR']
-                PRECIPCOLOR = WHITE
-
-        logger.info(f'update PRECIPPOP to: {pop} %')
+        logger.info(f'update PRECIPPOP to: {pop if "pop" in locals() else 0} %')
         logger.info(f'update PRECIPTYPE to: {PRECIPTYPE}')
         logger.info(f'update PRECIPCOLOR to: {PRECIPCOLOR}')
 
@@ -1216,29 +1301,48 @@ class Update(object):
     @staticmethod
     def run():
         # First-time fetch synchronously to ensure we have data immediately
-        url = "https://api.open-meteo.com/v1/forecast"
-        params = {
-            "latitude": config['LATITUDE'],
-            "longitude": config['LONGITUDE'],
-            "current": "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m",
-            "daily": "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max,precipitation_sum,snowfall_sum",
-            "timezone": "auto",
-            "wind_speed_unit": "kmh" if METRIC else "mph",
-            "precipitation_unit": "mm",
-            "temperature_unit": "celsius" if METRIC else "fahrenheit"
-        }
-
         try:
-            logger.info(f'Initial synchronous fetch from: {url}')
-            response = requests.get(url, params=params, headers=HEADERS, timeout=10)
-            om_data = response.json()
+            # 1. OWM Current
+            owm_key = config.get('OPENWEATHERMAP_API_KEY')
+            owm_data = None
+            if owm_key and owm_key != "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx":
+                owm_url = "https://api.openweathermap.org/data/2.5/weather"
+                owm_params = {
+                    "lat": config['LATITUDE'],
+                    "lon": config['LONGITUDE'],
+                    "appid": owm_key,
+                    "units": "metric" if METRIC else "imperial"
+                }
+                logger.info('Initial synchronous fetch from OWM')
+                owm_res = requests.get(owm_url, params=owm_params, timeout=10)
+                if owm_res.status_code == 200:
+                    owm_data = owm_res.json()
+
+            # 2. Open-Meteo Forecast
+            om_url = "https://api.open-meteo.com/v1/forecast"
+            om_params = {
+                "latitude": config['LATITUDE'],
+                "longitude": config['LONGITUDE'],
+                "current": "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m",
+                "daily": "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max,precipitation_sum,snowfall_sum",
+                "timezone": "auto",
+                "models": config.get('OPEN_METEO_MODELS', 'best_match'),
+                "wind_speed_unit": "kmh" if METRIC else "mph",
+                "precipitation_unit": "mm",
+                "temperature_unit": "celsius" if METRIC else "fahrenheit"
+            }
+
+            logger.info(f'Initial synchronous fetch from: {om_url}')
+            om_res = requests.get(om_url, params=om_params, headers=HEADERS, timeout=10)
+            om_data = om_res.json()
+
             if "error" not in om_data:
-                transformed = Update.transform_om_data(om_data)
+                transformed = Update.transform_hybrid_data(om_data, owm_data)
                 with open(LOG_PATH + 'latest_weather.json', 'w+') as outputfile:
                     json.dump(transformed, outputfile, indent=2, sort_keys=True)
-                logger.info('Initial json file saved')
+                logger.info('Initial hybrid json file saved')
         except Exception as e:
-            logger.warning(f"Initial fetch failed: {e}")
+            logger.warning(f"Initial hybrid fetch failed: {e}")
 
         Update.update_json()
         Update.read_json()
