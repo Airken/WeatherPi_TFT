@@ -1,7 +1,7 @@
 {
   "DATE_FORMAT": {
-    "DATE": "%a - %d.%m.%Y",
-    "TIME": "%H:%M:%S",
+    "DATE": "%b %d, %Y - %a",
+    "TIME": "%H:%M",
     "FORECAST_DAY": "%a",
     "SUNRISE_SUNSET": "%H:%M"
   },

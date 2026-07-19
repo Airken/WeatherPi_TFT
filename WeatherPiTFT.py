@@ -78,6 +78,7 @@ if not logger.handlers:
     logger.addHandler(ch)
 
 # --- 3. Configuration & Theme Loading ---
+# --- 3. Configuration & Theme Loading ---
 try:
     config_data = open(PATH + 'config.json').read()
     config = json.loads(config_data)
@@ -87,20 +88,69 @@ except FileNotFoundError:
     config_data = open(PATH + 'my.config').read()
     config = json.loads(config_data)
 
-theme_config = config["THEME"]
-theme_settings = open(PATH + theme_config).read()
-theme = json.loads(theme_settings)
+# Global theme references
+theme = None
+last_theme = None
+BLACK = DARK_GRAY = WHITE = RED = GREEN = BLUE = YELLOW = ORANGE = VIOLET = None
+BACKGROUND = MAIN_FONT_COLOR = COLOR_LIST = None
+FONT_SMALL = FONT_SMALL_BOLD = FONT_STD = FONT_STD_BOLD = FONT_BIG = FONT_BIG_BOLD = FONT_HUGE_BOLD = DATE_FONT = CLOCK_FONT = None
+DATE_SIZE = CLOCK_SIZE = SMALL_SIZE = STD_SIZE = BIG_SIZE = HUGE_SIZE = None
 
-# --- Colors ---
-BLACK = tuple(theme["COLOR"]["BLACK"])
-DARK_GRAY = tuple(theme["COLOR"]["DARK_GRAY"])
-WHITE = tuple(theme["COLOR"]["WHITE"])
-RED = tuple(theme["COLOR"]["RED"])
-GREEN = tuple(theme["COLOR"]["GREEN"])
-BLUE = tuple(theme["COLOR"]["BLUE"])
-YELLOW = tuple(theme["COLOR"]["YELLOW"])
-ORANGE = tuple(theme["COLOR"]["ORANGE"])
-VIOLET = tuple(theme["COLOR"]["VIOLET"])
+def load_theme(theme_file):
+    global theme, last_theme, BLACK, DARK_GRAY, WHITE, RED, GREEN, BLUE, YELLOW, ORANGE, VIOLET
+    global BACKGROUND, MAIN_FONT_COLOR, COLOR_LIST
+    global FONT_SMALL, FONT_SMALL_BOLD, FONT_STD, FONT_STD_BOLD, FONT_BIG, FONT_BIG_BOLD, FONT_HUGE_BOLD, DATE_FONT, CLOCK_FONT
+    global DATE_SIZE, CLOCK_SIZE, SMALL_SIZE, STD_SIZE, BIG_SIZE, HUGE_SIZE
+
+    if theme_file == last_theme:
+        return
+
+    theme_settings = open(PATH + theme_file).read()
+    theme = json.loads(theme_settings)
+    last_theme = theme_file
+
+    # --- Colors ---
+    BLACK = tuple(theme["COLOR"]["BLACK"])
+    DARK_GRAY = tuple(theme["COLOR"]["DARK_GRAY"])
+    WHITE = tuple(theme["COLOR"]["WHITE"])
+    RED = tuple(theme["COLOR"]["RED"])
+    GREEN = tuple(theme["COLOR"]["GREEN"])
+    BLUE = tuple(theme["COLOR"]["BLUE"])
+    YELLOW = tuple(theme["COLOR"]["YELLOW"])
+    ORANGE = tuple(theme["COLOR"]["ORANGE"])
+    VIOLET = tuple(theme["COLOR"]["VIOLET"])
+    BACKGROUND = tuple(theme["COLOR"]["BACKGROUND"])
+    MAIN_FONT_COLOR = tuple(theme["COLOR"]["MAIN_FONT"])
+    COLOR_LIST = [BLUE, (BLUE[0], 210, BLUE[2]), (BLUE[0], 100, 255)]
+
+    # --- Fonts ---
+    DATE_SIZE = int(theme["FONT"]["DATE_SIZE"] * ZOOM)
+    CLOCK_SIZE = int(theme["FONT"]["CLOCK_SIZE"] * ZOOM)
+    CLOCK_SIZE += 8 if not PORTRAIT_MODE else 0
+    SMALL_SIZE = int(theme["FONT"]["SMALL_SIZE"] * ZOOM)
+    STD_SIZE = int(theme["FONT"]["STD_SIZE"] * ZOOM)
+    BIG_SIZE = int(theme["FONT"]["BIG_SIZE"] * ZOOM)
+    HUGE_SIZE = int(BIG_SIZE * 1.6)
+
+    def get_font(name_key, font_size, bold=False):
+        font_name = theme["FONT"]["BOLD" if bold else "MEDIUM"]
+        if name_key == "MONO": font_name = theme["FONT"]["MONO"]
+        return ImageFont.truetype(FONT_PATH + font_name, font_size)
+
+    FONT_SMALL = get_font("MEDIUM", SMALL_SIZE)
+    FONT_SMALL_BOLD = get_font("BOLD", SMALL_SIZE, True)
+    FONT_STD = get_font("MEDIUM", STD_SIZE)
+    FONT_STD_BOLD = get_font("BOLD", STD_SIZE, True)
+    FONT_BIG = get_font("MEDIUM", BIG_SIZE)
+    FONT_BIG_BOLD = get_font("BOLD", BIG_SIZE, True)
+    FONT_HUGE_BOLD = get_font("BOLD", HUGE_SIZE, True)
+    DATE_FONT = get_font("BOLD", DATE_SIZE, True)
+    CLOCK_FONT = get_font("MONO", CLOCK_SIZE)
+
+# Temporary setup for initial sizing (ZOOM, PORTRAIT_MODE depend on config but load_theme needs them)
+PORTRAIT_MODE = (int(config["DISPLAY"]["HEIGHT"]) > int(config["DISPLAY"]["WIDTH"]))
+ZOOM = 1.0 # Will be refined later, but need a default for initial load
+load_theme(config["THEME"])
 
 # --- 4. API & Locale Settings ---
 HEADERS = {}
@@ -487,29 +537,8 @@ weather_surf = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
 
 clock = pygame.time.Clock()
 
-# --- 12. Fonts ---
-DATE_SIZE = int(theme["FONT"]["DATE_SIZE"] * ZOOM)
-CLOCK_SIZE = int(theme["FONT"]["CLOCK_SIZE"] * ZOOM)
-CLOCK_SIZE += 8 if not PORTRAIT_MODE else 0
-SMALL_SIZE = int(theme["FONT"]["SMALL_SIZE"] * ZOOM)
-STD_SIZE = int(theme["FONT"]["STD_SIZE"] * ZOOM)
-BIG_SIZE = int(theme["FONT"]["BIG_SIZE"] * ZOOM)
-HUGE_SIZE = int(BIG_SIZE * 1.6)
-
-def get_font(name_key, font_size, bold=False):
-    font_name = theme["FONT"]["BOLD" if bold else "MEDIUM"]
-    if name_key == "MONO": font_name = theme["FONT"]["MONO"]
-    return ImageFont.truetype(FONT_PATH + font_name, font_size)
-
-FONT_SMALL = get_font("MEDIUM", SMALL_SIZE)
-FONT_SMALL_BOLD = get_font("BOLD", SMALL_SIZE, True)
-FONT_STD = get_font("MEDIUM", STD_SIZE)
-FONT_STD_BOLD = get_font("BOLD", STD_SIZE, True)
-FONT_BIG = get_font("MEDIUM", BIG_SIZE)
-FONT_BIG_BOLD = get_font("BOLD", BIG_SIZE, True)
-FONT_HUGE_BOLD = get_font("BOLD", HUGE_SIZE, True)
-DATE_FONT = get_font("BOLD", DATE_SIZE, True)
-CLOCK_FONT = get_font("MONO", CLOCK_SIZE)
+# Refine theme with correct ZOOM
+load_theme(config["THEME"])
 
 
 def quit_all():
@@ -1054,6 +1083,18 @@ class Update(object):
         if not JSON_DATA: return
 
         global weather_surf, UPDATING, weather_dirty
+
+        # Handle Dynamic Theme Switching
+        if config.get('DYNAMIC_THEME'):
+            try:
+                daily = JSON_DATA['daily']['data'][0]
+                now = time.time()
+                is_day = daily['sunrise_ts'] <= now <= daily['sunset_ts']
+                new_theme = config['DAY_THEME'] if is_day else config['NIGHT_THEME']
+                load_theme(new_theme)
+            except (KeyError, IndexError, TypeError):
+                pass
+
         new_img = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
         draw = ImageDraw.Draw(new_img)
 

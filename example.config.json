@@ -21,6 +21,9 @@
   "CITY_NAME": "Xindian District",
   "OPENWEATHERMAP_API_KEY": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
   "OPEN_METEO_MODELS": "best_match",
+  "DYNAMIC_THEME": true,
+  "DAY_THEME": "example.theme",
+  "NIGHT_THEME": "darcula.theme",
   "LOCALE": {
     "ISO": "en_GB",
     "RAIN_STR": "Rain",
