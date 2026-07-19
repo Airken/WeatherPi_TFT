@@ -1666,9 +1666,9 @@ def loop():
 
                         Update.create_surface()
                     elif dist_sq < DRAG_THRESHOLD * DRAG_THRESHOLD: # It's a clean tap/click
-                        # Check duration: 50ms <= duration <= 600ms (A more natural tap range)
-                        # Also allow standard mouse clicks (duration near 0 on some systems)
-                        if duration <= 600:
+                        # Check duration: 0ms <= duration <= 500ms
+                        # This allows quick taps but cancels if held for >0.5s
+                        if duration <= 500:
                             if CURRENT_PANEL == 1:
                                 sy = (event.pos[1] - FIT_SCREEN[1])
                                 available_height = SURFACE_HEIGHT - 80
