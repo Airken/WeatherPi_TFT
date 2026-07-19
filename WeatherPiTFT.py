@@ -258,6 +258,12 @@ UPDATING = False
 
 # Icon State
 WEATHERICON = 'unknown'
+ICON_CACHE = {} # Cache for resized/processed icons
+
+# Moon Caching
+LAST_MOON_AGE = -1.0
+LAST_MOON_IMG = None
+LAST_MOON_THEME = None
 
 # --- Monitor Control (Ported from ddc_panel) ---
 MONITOR_INPUTS = [
@@ -546,6 +552,7 @@ COLOR_LIST = [BLUE,
 
 # Buffers
 display_surf = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
+composition_surf = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
 dynamic_surf = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), (0, 0, 0, 0))
 time_surf = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), (0, 0, 0, 0))
 mouse_surf = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), (0, 0, 0, 0))
@@ -599,7 +606,8 @@ def image_factory(image_path):
         if image_id == "":
             pass
         else:
-            result[image_id] = Image.open(image_path + img)
+            # Pre-convert to RGBA to avoid runtime conversions
+            result[image_id] = Image.open(image_path + img).convert("RGBA")
     return result
 
 
@@ -626,13 +634,12 @@ class Particles(object):
         return particle_list
 
     def move(self, img, particle_list):
-        # Process each snow flake in the list
-        self.image = Image.new("RGBA", (self.size, self.size), (0, 0, 0, 0))
-        self.draw = ImageDraw.Draw(self.image)
+        # Clear the particle surface efficiently instead of re-allocating
+        self.image.paste((0,0,0,0), [0, 0, self.size, self.size])
 
         if not PRECIPTYPE == config['LOCALE']['PRECIP_STR']:
-
             for i in range(len(particle_list)):
+                particle = particle_list[i]
 
                 particle = particle_list[i]
                 x, y, w, h, speed, color, direct = particle
@@ -726,14 +733,21 @@ class DrawImage:
         :param image: image from the image_factory()
         :param y: the y-position of the image you want to render
         """
-        self.image = image
+        self.img = img
         if y:
             self.y = int(y * ZOOM)
 
+        # Use caching to avoid expensive resize/fill operations
+        cache_key = (id(image), size, fillcolor, angle)
+        if cache_key in ICON_CACHE:
+            self.image = ICON_CACHE[cache_key]
+            self.img_size = self.image.size
+            return
+
+        self.image = image.copy() # Copy to avoid modifying the original factory image
         self.img_size = self.image.size
-        self.size = int(size * ZOOM)
+        self.size = int(size * ZOOM) if size else None
         self.angle = angle
-        self.img = img
 
         if angle:
             self.image = self.image.rotate(self.angle, resample=Image.BICUBIC)
@@ -750,6 +764,10 @@ class DrawImage:
             self.img_size = new_image.size
 
         self.fillcolor = fillcolor
+        if self.fillcolor:
+            self.image = self.fill(self.image, self.fillcolor)
+
+        ICON_CACHE[cache_key] = self.image
 
     @staticmethod
     def fill(image, fillcolor: tuple):
@@ -821,9 +839,6 @@ class DrawImage:
         """
         takes x from the functions above and the y from the class to render the image
         """
-
-        if self.fillcolor:
-            self.image = self.fill(self.image, self.fillcolor)
 
         if draw_y is None:
             draw_y = self.y
@@ -1375,6 +1390,7 @@ MOON_PHASE = [
 
 
 def draw_moon_layer(img, y, size):
+    global LAST_MOON_AGE, LAST_MOON_IMG, LAST_MOON_THEME
     _size = 1000
     # Porting from @gavin-ridgway 's change
     timestamp = time.time()
@@ -1386,42 +1402,48 @@ def draw_moon_layer(img, y, size):
     moon_age = current_frac * LUNARDAYS
 
     # Use lookup - New/Full/First-Last Quarter are allowed 1 day of the lunar cycle each
+    moon_string = ""
     for p in range(len(MOON_PHASE)):
         if (moon_age >= MOON_PHASE[p][1]) and (moon_age <= MOON_PHASE[p][2]):
             moon_string = MOON_PHASE[p][0]
 
-    image = Image.new("RGBA", (_size + 2, _size + 2))
-    draw_moon = ImageDraw.Draw(image)
+    if abs(moon_age - LAST_MOON_AGE) < 0.02 and LAST_MOON_THEME == last_theme and LAST_MOON_IMG:
+        image = LAST_MOON_IMG
+    else:
+        image = Image.new("RGBA", (_size + 2, _size + 2))
+        draw_moon = ImageDraw.Draw(image)
 
-    radius = int(_size / 2)
+        radius = int(_size / 2)
 
-    # draw full moon
-    draw_moon.ellipse([(1, 1), (_size, _size)], fill=WHITE)
+        # draw full moon
+        draw_moon.ellipse([(1, 1), (_size, _size)], fill=WHITE)
 
-    # draw dark side of the moon
-    theta = moon_age / (LUNARDAYS / 2) * math.pi
-    sum_x = sum_length = 0
+        # draw dark side of the moon
+        theta = moon_age / (LUNARDAYS / 2) * math.pi
+        sum_x = sum_length = 0
 
-    for _y in range(-radius, radius, 1):
-        alpha = math.acos(_y / radius)
-        x = radius * math.sin(alpha)
-        length = radius * math.cos(theta) * math.sin(alpha)
+        for _y in range(-radius, radius, 1):
+            alpha = math.acos(_y / radius)
+            x = radius * math.sin(alpha)
+            length = radius * math.cos(theta) * math.sin(alpha)
 
-        if moon_age < (LUNARDAYS / 2):
-            start = (radius - x, radius + _y)
-            end = (radius + length, radius + _y)
-        else:
-            start = (radius - length, radius + _y)
-            end = (radius + x, radius + _y)
+            if moon_age < (LUNARDAYS / 2):
+                start = (radius - x, radius + _y)
+                end = (radius + length, radius + _y)
+            else:
+                start = (radius - length, radius + _y)
+                end = (radius + x, radius + _y)
 
-        draw_moon.line((start, end), fill=DARK_GRAY)
+            draw_moon.line((start, end), fill=DARK_GRAY)
 
-        sum_x += 2 * x
-        sum_length += end[0] - start[0]
+            sum_x += 2 * x
+            sum_length += end[0] - start[0]
 
-    logger.debug(f'moon phase age: {moon_age} percentage: {round(100 - (sum_length / sum_x) * 100, 1)}')
-
-    image = image.resize((size, size), Image.LANCZOS if AA else Image.BILINEAR)
+        logger.debug(f'moon phase age: {moon_age} percentage: {round(100 - (sum_length / sum_x) * 100, 1)}')
+        image = image.resize((size, size), Image.LANCZOS if AA else Image.BILINEAR)
+        LAST_MOON_AGE = moon_age
+        LAST_MOON_IMG = image
+        LAST_MOON_THEME = last_theme
 
     draw = ImageDraw.Draw(img)
     MoonString = DrawString(draw, moon_string, FONT_SMALL, MAIN_FONT_COLOR, y + size)
@@ -1561,26 +1583,24 @@ def loop():
 
         # 4. Recompose if anything changed
         if any_dirty:
-            # Re-blit sub-layers to display_surf (if needed)
-            # Actually, display_surf is currently used as the base for weather_surf
-            # Let's create a combined buffer to avoid messing with weather_surf/display_surf every time
+            # Recompose directly to final_img to avoid redundant copies and conversions
+            # 1. Start with the base weather layer (pre-pasted onto display_surf)
+            # 2. Paste dynamic (status/particles) and time layers
 
-            # Since display_surf already has the background and weather_surf (pasted during weather_dirty update)
-            # we need to overlay dynamic_surf and time_surf onto it for the final output
-
-            # Optimization: Create a copy or just recompose to final_img
-            # Convert display_surf to RGB for the final paste, but only when needed
-            temp_display = display_surf.copy()
-            temp_display.paste(dynamic_surf, (0, 0), dynamic_surf)
+            # Use pre-allocated composition_surf to avoid per-frame allocations
+            composition_surf.paste(display_surf, (0, 0))
+            composition_surf.paste(dynamic_surf, (0, 0), dynamic_surf)
             if CURRENT_PANEL == 0:
-                temp_display.paste(time_surf, (0, 0), time_surf)
+                composition_surf.paste(time_surf, (0, 0), time_surf)
 
-            final_img.paste(temp_display.convert("RGB"), FIT_SCREEN)
+            # Re-blit to final_img
+            # Convert to RGB once for the final display
+            final_img.paste(composition_surf.convert("RGB"), FIT_SCREEN)
 
             if device:
                 device.display(final_img)
             else:
-                py_image = pygame.image.fromstring(final_img.tobytes(), final_img.size, "RGB")
+                py_image = pygame.image.frombuffer(final_img.tobytes(), final_img.size, "RGB")
                 screen = pygame.display.get_surface()
                 screen.blit(py_image, (0, 0))
                 pygame.display.update()
