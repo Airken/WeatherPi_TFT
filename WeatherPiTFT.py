@@ -1171,7 +1171,7 @@ class Update(object):
                 DrawString(draw, desc_str, FONT_SMALL, GREEN, text_start_y + temp_h + 10).left(temp_x)
                 # 3. Combined Stats Grid (2 rows x 3 cols) - Perfectly Divided
                 grid_y = STATS_Y
-                row_h = 24
+                row_h = 30 # Increased from 24
                 # Divide screen into 3 equal parts
                 col_w = SURFACE_WIDTH // 3
                 c1, c2, c3 = 10, col_w + 10, (col_w * 2) + 10
@@ -1182,22 +1182,21 @@ class Update(object):
 
                 # Row 1: Humidity | Rain | Sunrise
                 DrawImage(new_img, images['humidity'], grid_y, size=14).left(c1)
-                DrawString(draw, f"{int(curr['rh'])}%", FONT_SMALL_BOLD, BLUE, grid_y).left(c1 + 18)
-                DrawString(draw, f"R:{daily[0]['pop']}%", FONT_SMALL_BOLD, PRECIPCOLOR, grid_y).left(c2)
+                DrawString(draw, f"{int(curr['rh'])}%", FONT_STD_BOLD, BLUE, grid_y).left(c1 + 18)
+                DrawString(draw, f"R:{daily[0]['pop']}%", FONT_STD_BOLD, PRECIPCOLOR, grid_y).left(c2)
                 DrawImage(new_img, images['sunrise'], grid_y, size=14).left(c3)
-                DrawString(draw, sunrise, FONT_SMALL_BOLD, MAIN_FONT_COLOR, grid_y).left(c3 + 18)
+                DrawString(draw, sunrise, FONT_STD_BOLD, MAIN_FONT_COLOR, grid_y).left(c3 + 18)
 
                 # Row 2: Wind | Feels Like | Sunset
                 grid_y += row_h
                 wind_val = f"{curr['wind_cdir']} {int(curr['wind_spd'])}"
-                DrawString(draw, f"W:{wind_val}", FONT_SMALL_BOLD, VIOLET, grid_y).left(c1)
-                DrawString(draw, f"FL:{int(curr['app_temp'])}{temp_unit}", FONT_SMALL_BOLD, YELLOW, grid_y).left(c2)
+                DrawString(draw, f"W:{wind_val}", FONT_STD_BOLD, VIOLET, grid_y).left(c1)
+                DrawString(draw, f"FL:{int(curr['app_temp'])}{temp_unit}", FONT_STD_BOLD, YELLOW, grid_y).left(c2)
                 DrawImage(new_img, images['sunset'], grid_y, size=14).left(c3)
-                DrawString(draw, sunset, FONT_SMALL_BOLD, MAIN_FONT_COLOR, grid_y).left(c3 + 18)
+                DrawString(draw, sunset, FONT_STD_BOLD, MAIN_FONT_COLOR, grid_y).left(c3 + 18)
 
                 # 4. Moon Phase (Centered below grid)
-                draw_moon_layer(new_img, MOON_Y - 15, MOONICON_SIZE)
-
+                draw_moon_layer(new_img, MOON_Y, MOONICON_SIZE)
                 # 5. 3-Day Forecast
                 df_forecast = theme["DATE_FORMAT"]["FORECAST_DAY"]
                 for i in range(3):
