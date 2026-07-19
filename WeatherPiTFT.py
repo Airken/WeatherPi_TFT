@@ -1214,9 +1214,16 @@ class Update(object):
                 btn_h = (SURFACE_HEIGHT - header_space - footer_space) // len(btns)
                 for i, txt in enumerate(btns):
                     y_t = header_space + (i * btn_h)
+                    # Highlight if HOVERED
                     if HOVERED_BUTTON == i:
-                        draw.rectangle([20, y_t + 5, SURFACE_WIDTH - 20, y_t + btn_h - 5], fill=WHITE, outline=DARK_GRAY, width=2)
-                    draw.text((SURFACE_WIDTH // 2, y_t + btn_h // 2), txt, font=FONT_HUGE_BOLD, fill=BLACK if HOVERED_BUTTON == i else WHITE, anchor="mm")
+                        draw.rectangle([20, y_t + 5, SURFACE_WIDTH - 20, y_t + btn_h - 5], fill=WHITE)
+                    # Indicate if this is the ACTIVE hardware input
+                    elif LAST_INPUT_INDEX == i:
+                        draw.rectangle([20, y_t + 5, SURFACE_WIDTH - 20, y_t + btn_h - 5], outline=ORANGE, width=3)
+
+                    text_color = BLACK if HOVERED_BUTTON == i else WHITE
+                    draw.text((SURFACE_WIDTH // 2, y_t + btn_h // 2), txt, font=FONT_HUGE_BOLD, fill=text_color, anchor="mm")
+
 
         # 6. Footer: Status Bar (Dots and IP)
         # Draw Dots on the far left
@@ -1489,7 +1496,7 @@ def draw_event(color=RED):
 
 
 def loop():
-    global weather_dirty, final_img, display_surf, CURRENT_PANEL
+    global weather_dirty, final_img, display_surf, CURRENT_PANEL, HOVERED_BUTTON
 
     if INPUT_DEVICE:
         raw_input = RawInputHandler(INPUT_DEVICE)
@@ -1629,6 +1636,23 @@ def loop():
                             CURRENT_PANEL = (CURRENT_PANEL + 1) % MAX_PANELS
 
                         logger.info(f"Panel changed to {CURRENT_PANEL}")
+
+                        # If switching to LCD panel, refresh physical input state
+                        if CURRENT_PANEL == 1:
+                            try:
+                                result = subprocess.run(['ddcutil', 'getvcp', '60', '-t'], capture_output=True, text=True, check=False)
+                                if result.returncode == 0:
+                                    val_str = result.stdout.split()[-1]
+                                    val = int(val_str[1:], 16) if val_str.startswith('x') else int(val_str)
+                                    for i, inp in enumerate(MONITOR_INPUTS):
+                                        if inp['value'] == val:
+                                            global LAST_INPUT_INDEX
+                                            LAST_INPUT_INDEX = i
+                                            HOVERED_BUTTON = i # Automatically "select" the active one
+                                            break
+                            except Exception as e:
+                                logger.warning(f"Could not refresh input state on panel switch: {e}")
+
                         Update.create_surface()
                     elif dist_sq < DRAG_THRESHOLD * DRAG_THRESHOLD: # It's a clean tap/click
                         # Check duration: 500ms <= duration <= 2000ms
