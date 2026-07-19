@@ -1074,19 +1074,19 @@ class Update(object):
         if not JSON_DATA: return
 
         global weather_surf, UPDATING, weather_dirty
+# Handle Dynamic Theme Switching
+if config.get('DYNAMIC_THEME'):
+    try:
+        daily = JSON_DATA['daily']['data'][0]
+        now = time.time()
+        is_day = daily['sunrise_ts'] <= now <= daily['sunset_ts']
+        new_theme = config['DAY_THEME'] if is_day else config['NIGHT_THEME']
+        load_theme(new_theme)
+    except (KeyError, IndexError, TypeError):
+        pass
 
-        # Handle Dynamic Theme Switching
-        if config.get('DYNAMIC_THEME'):
-            try:
-                daily = JSON_DATA['daily']['data'][0]
-                now = time.time()
-                is_day = daily['sunrise_ts'] <= now <= daily['sunset_ts']
-                new_theme = config['DAY_THEME'] if is_day else config['NIGHT_THEME']
-                load_theme(new_theme)
-            except (KeyError, IndexError, TypeError):
-                pass
+new_img = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
 
-        new_img = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
         draw = ImageDraw.Draw(new_img)
 
         if GRID_SIZE: draw_grid(new_img)
@@ -1106,20 +1106,26 @@ class Update(object):
                 DrawString(draw, curr['city_name'], FONT_STD_BOLD, GREEN, TITLE_Y).center(1, 0)
 
                 # 2. Hero Area: Big Icon & Temp (Precise Alignment & Centering)
-                temp_str = f"{int(curr['temp'])}{temp_unit}"
-                desc_str = curr['weather']['description']
+                temp_val = str(int(curr['temp']))
+                # Use standard font for the unit to ensure it looks professional
+                unit_str = temp_unit
 
-                # Get actual dimensions
-                temp_bbox = TEMP_FONT.getbbox(temp_str)
+                # Get actual dimensions for both parts
+                temp_bbox = TEMP_FONT.getbbox(temp_val)
                 temp_w = temp_bbox[2] - temp_bbox[0]
                 temp_h = temp_bbox[3] - temp_bbox[1]
 
+                unit_bbox = FONT_BIG_BOLD.getbbox(unit_str)
+                unit_w = unit_bbox[2] - unit_bbox[0]
+
+                desc_str = curr['weather']['description']
                 desc_bbox = FONT_SMALL.getbbox(desc_str)
                 desc_w = desc_bbox[2] - desc_bbox[0]
                 desc_h = desc_bbox[3] - desc_bbox[1]
 
                 hero_gap = 15
-                total_hero_w = HERO_ICON_SIZE + hero_gap + max(temp_w, desc_w)
+                total_text_w = temp_w + 5 + unit_w
+                total_hero_w = HERO_ICON_SIZE + hero_gap + max(total_text_w, desc_w)
                 # Center the whole assembly on screen
                 start_x = (SURFACE_WIDTH - total_hero_w) // 2
 
@@ -1128,13 +1134,18 @@ class Update(object):
                 # Right part text block start
                 text_block_x = start_x + HERO_ICON_SIZE + hero_gap
 
-                # Vertical centering of the text block relative to the icon
-                text_start_y = HERO_Y + (HERO_ICON_SIZE - (temp_h + desc_h)) // 2
+                # Vertical centering relative to the icon
+                text_gap = 8
+                total_text_h = temp_h + text_gap + desc_h
+                text_start_y = HERO_Y + (HERO_ICON_SIZE - total_text_h) // 2
 
-                # Draw temp and description with manual spacing to fix Audiowide overlap
-                DrawString(draw, temp_str, TEMP_FONT, ORANGE, text_start_y - 15).left(text_block_x - temp_bbox[0])
-                DrawString(draw, desc_str, FONT_SMALL, GREEN, text_start_y + temp_h + 10).left(text_block_x - desc_bbox[0])
+                # Draw temp value (Audiowide) and unit (Standard)
+                temp_x = text_block_x - temp_bbox[0]
+                DrawString(draw, temp_val, TEMP_FONT, ORANGE, text_start_y - 15).left(temp_x)
+                DrawString(draw, unit_str, FONT_BIG_BOLD, ORANGE, text_start_y - 5).left(temp_x + temp_w + 5)
 
+                # Draw description below
+                DrawString(draw, desc_str, FONT_SMALL, GREEN, text_start_y + temp_h + 10).left(temp_x)
                 # 3. Combined Stats Grid (2 rows x 3 cols) - Perfectly Divided
                 grid_y = STATS_Y
                 row_h = 24
@@ -1195,7 +1206,7 @@ class Update(object):
                     y_t = header_space + (i * btn_h)
                     if HOVERED_BUTTON == i:
                         draw.rectangle([20, y_t + 5, SURFACE_WIDTH - 20, y_t + btn_h - 5], fill=WHITE, outline=DARK_GRAY, width=2)
-                    draw.text((SURFACE_WIDTH // 2, y_t + btn_h // 2), txt, font=FONT_BIG_BOLD, fill=BLACK if HOVERED_BUTTON == i else WHITE, anchor="mm")
+                    draw.text((SURFACE_WIDTH // 2, y_t + btn_h // 2), txt, font=FONT_HUGE_BOLD, fill=BLACK if HOVERED_BUTTON == i else WHITE, anchor="mm")
 
         # 6. Footer: Status Bar (Dots and IP)
         # Draw Dots on the far left
@@ -1544,6 +1555,13 @@ def loop():
                 screen.blit(py_image, (0, 0))
                 pygame.display.update()
 
+            # Optional screenshot for debugging (enabled via command line or config)
+            if '--screenshot' in sys.argv:
+                try:
+                    final_img.save(LOG_PATH + 'screenshot.png')
+                except Exception:
+                    pass
+
         for event in pygame.event.get():
             if SWITCHING_INPUT:
                 continue
@@ -1639,6 +1657,12 @@ def loop():
 
 
 if __name__ == '__main__':
+
+    if '--help' in sys.argv:
+        print('usage: WeatherPiTFT.py [--help] [--screenshot]')
+        print('  --help         show this help message and exit')
+        print('  --screenshot   save latest frame to logs/screenshot.png')
+        sys.exit()
 
     try:
 
