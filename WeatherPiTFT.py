@@ -91,6 +91,8 @@ except FileNotFoundError:
 # Global theme references
 theme = None
 last_theme = None
+ICON_CACHE = {}
+BBOX_CACHE = {}
 BLACK = DARK_GRAY = WHITE = RED = GREEN = BLUE = YELLOW = ORANGE = VIOLET = None
 BACKGROUND = MAIN_FONT_COLOR = COLOR_LIST = None
 FONT_SMALL = FONT_SMALL_BOLD = FONT_STD = FONT_STD_BOLD = FONT_BIG = FONT_BIG_BOLD = FONT_HUGE_BOLD = DATE_FONT = CLOCK_FONT = None
@@ -100,10 +102,13 @@ def load_theme(theme_file):
     global theme, last_theme, BLACK, DARK_GRAY, WHITE, RED, GREEN, BLUE, YELLOW, ORANGE, VIOLET
     global BACKGROUND, MAIN_FONT_COLOR, COLOR_LIST
     global FONT_SMALL, FONT_SMALL_BOLD, FONT_STD, FONT_STD_BOLD, FONT_BIG, FONT_BIG_BOLD, FONT_HUGE_BOLD, DATE_FONT, CLOCK_FONT, TEMP_FONT
-    global DATE_SIZE, CLOCK_SIZE, SMALL_SIZE, STD_SIZE, BIG_SIZE, HUGE_SIZE
+    global DATE_SIZE, CLOCK_SIZE, SMALL_SIZE, STD_SIZE, BIG_SIZE, HUGE_SIZE, ICON_CACHE
 
     if theme_file == last_theme:
         return
+
+    # Clear icon cache on theme change to handle color-filled icons correctly
+    ICON_CACHE.clear()
 
     theme_settings = open(PATH + theme_file).read()
     theme = json.loads(theme_settings)
@@ -258,7 +263,6 @@ UPDATING = False
 
 # Icon State
 WEATHERICON = 'unknown'
-ICON_CACHE = {} # Cache for resized/processed icons
 
 # Moon Caching
 LAST_MOON_AGE = -1.0
@@ -684,8 +688,13 @@ class DrawString:
         self.draw = draw
 
         # In PIL, we use getbbox or getlength to get text size
-        bbox = self.font.getbbox(self.string)
-        self.size = (bbox[2] - bbox[0], bbox[3] - bbox[1])
+        cache_key = (id(font), self.string)
+        if cache_key in BBOX_CACHE:
+            self.size = BBOX_CACHE[cache_key]
+        else:
+            bbox = self.font.getbbox(self.string)
+            self.size = (bbox[2] - bbox[0], bbox[3] - bbox[1])
+            BBOX_CACHE[cache_key] = self.size
 
     def left(self, offset=0):
         """
