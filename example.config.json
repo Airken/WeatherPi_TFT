@@ -36,5 +36,15 @@
     "UPDATE": 420,
     "RELOAD": 60
   },
+  "CALENDAR": {
+    "COUNTRY": "TW",
+    "LANGUAGE": null,
+    "FIRST_WEEKDAY": 6,
+    "FOLLOW_THEME": false,
+    "IDLE_RETURN": true,
+    "HOLIDAYS": {
+      "2026-12-24": "Christmas Eve"
+    }
+  },
   "ENV": "Pi"
 }

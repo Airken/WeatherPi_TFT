@@ -1,0 +1,361 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Monthly calendar panel for WeatherPiTFT.
+
+Design inspired by a desk calendar: a seasonal coloured header with a large
+month abbreviation, a weekday bar, a date grid (weekends / holidays in the
+accent colour, today highlighted) and an "extras" area at the bottom.
+
+The module only depends on Pillow so it can be rendered and tested without
+pygame. Extension points:
+
+* ``HolidayProvider``  - combine the optional ``holidays`` package with
+  holidays defined in config.json; subclass or replace for other sources.
+* ``CalendarPanel.decorators`` - list of callables
+  ``fn(img, draw, ctx) -> bool``. They are called in order for the bottom
+  "extras" area; the first one returning True wins. Default decorator lists
+  the month's holidays. A future illustration decorator (e.g. drawing
+  ``icons/calendar/MM.png``) can simply be inserted at the front.
+* ``SEASON_PALETTES`` / ``CALENDAR.PALETTES`` in config - per-month colours.
+"""
+
+import calendar
+import datetime
+import logging
+from dataclasses import dataclass, field
+
+from PIL import Image, ImageDraw, ImageFont
+
+logger = logging.getLogger(__name__)
+
+# (accent, light tint) per quarter: Q1 blue, Q2 red, Q3 orange, Q4 green
+SEASON_PALETTES = [
+    ((26, 115, 232), (212, 228, 250)),
+    ((234, 67, 53), (250, 218, 214)),
+    ((242, 153, 0), (253, 232, 196)),
+    ((24, 128, 56), (206, 234, 214)),
+]
+GOOGLE_COLORS = [(66, 133, 244), (234, 67, 53), (251, 188, 5), (52, 168, 83)]
+
+PAPER_BG = (246, 246, 243)
+PAPER_TEXT = (60, 64, 67)
+PAPER_MUTED = (154, 160, 166)
+WHITE = (255, 255, 255)
+
+WEEKDAY_NAMES = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
+MONTH_NAMES = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+               "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+
+
+def shift_month(year: int, month: int, offset: int) -> tuple:
+    """Returns (year, month) shifted by ``offset`` months."""
+    m = month - 1 + offset
+    return year + m // 12, m % 12 + 1
+
+
+# --------------------------------------------------------------------------
+# Holidays
+# --------------------------------------------------------------------------
+class HolidayProvider:
+    """
+    Supplies {date: name} for a year.
+
+    Sources (later ones override earlier ones):
+      1. ``holidays`` python package (optional) for ``COUNTRY``
+      2. ``CALENDAR.HOLIDAYS`` in config: {"YYYY-MM-DD": "Name"}
+         An empty name removes a holiday coming from the package.
+    """
+
+    def __init__(self, cal_config: dict):
+        self.country = cal_config.get("COUNTRY")
+        self.subdiv = cal_config.get("SUBDIV")
+        self.language = cal_config.get("LANGUAGE")
+        self.custom = cal_config.get("HOLIDAYS", {}) or {}
+        self._cache = {}
+
+    def _from_package(self, year: int) -> dict:
+        if not self.country:
+            return {}
+        try:
+            import holidays as hol_pkg
+        except ImportError:
+            logger.info("python package 'holidays' not installed; using config holidays only")
+            return {}
+        kwargs = {"years": year}
+        if self.subdiv:
+            kwargs["subdiv"] = self.subdiv
+        if self.language:
+            kwargs["language"] = self.language
+        try:
+            return dict(hol_pkg.country_holidays(self.country, **kwargs))
+        except Exception as e:  # unknown country / language etc.
+            logger.warning(f"holidays package failed for {self.country}: {e}")
+            return {}
+
+    def get(self, year: int) -> dict:
+        if year in self._cache:
+            return self._cache[year]
+        result = self._from_package(year)
+        for key, name in self.custom.items():
+            try:
+                d = datetime.date.fromisoformat(key)
+            except ValueError:
+                logger.warning(f"Invalid holiday date in config: {key}")
+                continue
+            if d.year != year:
+                continue
+            if name:
+                result[d] = name
+            else:
+                result.pop(d, None)
+        self._cache[year] = result
+        return result
+
+    def get_range(self, start: datetime.date, end: datetime.date) -> dict:
+        """Holidays with start <= date <= end (may span years)."""
+        out = {}
+        for y in range(start.year, end.year + 1):
+            out.update({d: n for d, n in self.get(y).items() if start <= d <= end})
+        return out
+
+
+# --------------------------------------------------------------------------
+# Rendering
+# --------------------------------------------------------------------------
+@dataclass
+class CalendarContext:
+    """Everything a decorator needs to draw into the extras area."""
+    year: int
+    month: int
+    today: datetime.date
+    accent: tuple
+    tint: tuple
+    bg: tuple
+    text: tuple
+    muted: tuple
+    holidays: dict                     # holidays within the shown month
+    extras_box: tuple                  # (x0, y0, x1, y1)
+    fonts: dict = field(default_factory=dict)
+
+
+class CalendarPanel:
+    def __init__(self, width: int, height: int, font_path: str, cal_config: dict = None, zoom: float = 1.0):
+        self.cfg = cal_config or {}
+        self.width = width
+        self.height = height
+        self.zoom = zoom
+        self.font_path = font_path
+        self.first_weekday = int(self.cfg.get("FIRST_WEEKDAY", 6))  # 6 = Sunday
+        self.follow_theme = bool(self.cfg.get("FOLLOW_THEME", False))
+        # Return to the weather panel after the global idle timeout?
+        self.idle_return = bool(self.cfg.get("IDLE_RETURN", True))
+        self.holidays = HolidayProvider(self.cfg)
+        self.decorators = [self.draw_holiday_list]
+        self._fonts = None
+
+    # ---- helpers ---------------------------------------------------------
+    def s(self, v: float) -> int:
+        return int(round(v * self.zoom))
+
+    @property
+    def fonts(self) -> dict:
+        if self._fonts is None:
+            bold = self.font_path + self.cfg.get("FONT_BOLD", "Roboto-Bold.ttf")
+            medium = self.font_path + self.cfg.get("FONT_MEDIUM", "Roboto-Medium.ttf")
+            self._fonts = {
+                "month": ImageFont.truetype(bold, self.s(84)),
+                "month_num": ImageFont.truetype(bold, self.s(44)),
+                "year": ImageFont.truetype(bold, self.s(15)),
+                "weekday": ImageFont.truetype(bold, self.s(13)),
+                "day": ImageFont.truetype(medium, self.s(19)),
+                "day_bold": ImageFont.truetype(bold, self.s(19)),
+                "small": ImageFont.truetype(medium, self.s(13)),
+            }
+        return self._fonts
+
+    def palette(self, month: int) -> tuple:
+        custom = self.cfg.get("PALETTES")  # optional list of 12 [accent, tint]
+        if isinstance(custom, list) and len(custom) == 12:
+            a, t = custom[month - 1]
+            return tuple(a), tuple(t)
+        return SEASON_PALETTES[(month - 1) // 3]
+
+    @staticmethod
+    def _fit_text(draw, text, font, max_w):
+        if draw.textlength(text, font=font) <= max_w:
+            return text
+        while text and draw.textlength(text + "…", font=font) > max_w:
+            text = text[:-1]
+        return text + "…"
+
+    # ---- main entry ------------------------------------------------------
+    def render(self, img: Image.Image, year: int, month: int, today: datetime.date = None,
+               theme_bg: tuple = None, theme_text: tuple = None) -> CalendarContext:
+        """Draws the calendar into ``img`` occupying (0, 0, width, height)."""
+        today = today or datetime.date.today()
+        draw = ImageDraw.Draw(img)
+        f = self.fonts
+        W, H = self.width, self.height
+        accent, tint = self.palette(month)
+
+        if self.follow_theme and theme_bg and theme_text:
+            bg, text, muted = tuple(theme_bg[:3]), tuple(theme_text[:3]), PAPER_MUTED
+        else:
+            bg, text, muted = PAPER_BG, PAPER_TEXT, PAPER_MUTED
+
+        # Card background
+        draw.rectangle([0, 0, W, H], fill=bg)
+
+        # 1) Header band
+        header_h = int(H * 0.30)
+        draw.rectangle([0, 0, W, header_h], fill=accent)
+        pad = self.s(14)
+        draw.text((pad, header_h * 0.56), MONTH_NAMES[month - 1], font=f["month"], fill=WHITE, anchor="lm")
+
+        right_cx = W - pad - self.s(36)
+        draw.text((right_cx, header_h * 0.42), f"{month:02d}", font=f["month_num"], fill=WHITE, anchor="mm")
+        year_str = str(year)
+        pill_w = draw.textlength(year_str, font=f["year"]) + self.s(18)
+        pill_h = self.s(22)
+        pill_cy = header_h * 0.42 + self.s(36)
+        draw.rounded_rectangle([right_cx - pill_w / 2, pill_cy - pill_h / 2,
+                                right_cx + pill_w / 2, pill_cy + pill_h / 2],
+                               radius=pill_h // 2, fill=WHITE)
+        x = right_cx - draw.textlength(year_str, font=f["year"]) / 2
+        for i, ch in enumerate(year_str):
+            draw.text((x, pill_cy), ch, font=f["year"], fill=GOOGLE_COLORS[i % 4], anchor="lm")
+            x += draw.textlength(ch, font=f["year"])
+
+        # 2) Weekday bar
+        bar_h = self.s(26)
+        bar_y0 = header_h
+        draw.rectangle([0, bar_y0, W, bar_y0 + bar_h], fill=tint)
+        col_w = W / 7
+        order = [(self.first_weekday + i) % 7 for i in range(7)]  # 0=Mon .. 6=Sun
+        for col, wd in enumerate(order):
+            color = accent if wd >= 5 else text
+            draw.text((col_w * col + col_w / 2, bar_y0 + bar_h / 2), WEEKDAY_NAMES[wd],
+                      font=f["weekday"], fill=color, anchor="mm")
+
+        # 3) Date grid
+        extras_h = self.s(62)
+        grid_y0 = bar_y0 + bar_h + self.s(6)
+        grid_y1 = H - extras_h
+        weeks = calendar.Calendar(firstweekday=self.first_weekday).monthdatescalendar(year, month)
+        row_h = (grid_y1 - grid_y0) / len(weeks)
+        month_holidays = {d: n for d, n in self.holidays.get(year).items() if d.month == month}
+        r_today = min(row_h, col_w) * 0.42
+
+        for r, week in enumerate(weeks):
+            for c, d in enumerate(week):
+                if d.month != month:
+                    continue
+                cx = col_w * c + col_w / 2
+                cy = grid_y0 + r * row_h + row_h / 2
+                is_holiday = d in month_holidays
+                is_accent = d.weekday() >= 5 or is_holiday
+                color = accent if is_accent else text
+                font = f["day_bold"] if is_holiday else f["day"]
+                if d == today:
+                    draw.ellipse([cx - r_today, cy - r_today, cx + r_today, cy + r_today], fill=accent)
+                    color = WHITE
+                draw.text((cx, cy), str(d.day), font=font, fill=color, anchor="mm")
+                if is_holiday:
+                    dot_r = self.s(2)
+                    dy = cy + r_today + self.s(1) if d != today else cy + r_today - self.s(5)
+                    dot_c = accent if d != today else WHITE
+                    draw.ellipse([cx - dot_r, dy - dot_r, cx + dot_r, dy + dot_r], fill=dot_c)
+
+        # 4) Extras area (decorators)
+        ctx = CalendarContext(year=year, month=month, today=today, accent=accent, tint=tint,
+                              bg=bg, text=text, muted=muted, holidays=month_holidays,
+                              extras_box=(0, grid_y1, W, H), fonts=f)
+        draw.line([self.s(12), grid_y1, W - self.s(12), grid_y1], fill=tint, width=max(1, self.s(1)))
+        for deco in self.decorators:
+            try:
+                if deco(img, draw, ctx):
+                    break
+            except Exception as e:
+                logger.warning(f"Calendar decorator {getattr(deco, '__name__', deco)} failed: {e}")
+        return ctx
+
+    @staticmethod
+    def group_holidays(holidays: dict) -> list:
+        """
+        Merges consecutive holiday days into [start, end, label].
+        "(observed)" suffixes are dropped, and a name that extends another
+        (e.g. "Chinese New Year's Eve" vs "Chinese New Year") collapses to the
+        shorter one; remaining distinct names are joined with " / ".
+        """
+        runs = []  # [start, end, [names]]
+        for d in sorted(holidays):
+            base = holidays[d].replace("(observed)", "").strip()
+            for sep in (";", ","):  # holidays pkg joins same-day names with "; "
+                base = base.split(sep)[0].strip()
+            if runs and (d - runs[-1][1]).days == 1:
+                runs[-1][1] = d
+                runs[-1][2].append(base)
+            else:
+                runs.append([d, d, [base]])
+
+        groups = []
+        for start, end, names in runs:
+            uniq = []
+            for n in names:
+                if n not in uniq:
+                    uniq.append(n)
+            uniq = [n for n in uniq if not any(o != n and n.startswith(o) for o in uniq)]
+            groups.append([start, end, " / ".join(uniq)])
+        return groups
+
+    # ---- default decorator ----------------------------------------------
+    def draw_holiday_list(self, img, draw, ctx: CalendarContext) -> bool:
+        """Lists the month's holidays (consecutive days merged)."""
+        x0, y0, x1, y1 = ctx.extras_box
+        font = ctx.fonts["small"]
+        line_h = self.s(17)
+        max_lines = max(1, int((y1 - y0 - self.s(8)) // line_h))
+
+        groups = self.group_holidays(ctx.holidays)
+
+        # Prefer upcoming holidays when showing the current month
+        if (ctx.year, ctx.month) == (ctx.today.year, ctx.today.month):
+            upcoming = [g for g in groups if g[1] >= ctx.today]
+            groups = upcoming or groups
+
+        y = y0 + self.s(6) + line_h / 2
+        pad = self.s(16)
+        if not groups:
+            draw.text(((x0 + x1) / 2, (y0 + y1) / 2), "No holidays this month",
+                      font=font, fill=ctx.muted, anchor="mm")
+            return True
+
+        shown = groups if len(groups) <= max_lines else groups[:max_lines - 1]
+        for start, end, name in shown:
+            span = f"{start.month}/{start.day}" if start == end else f"{start.month}/{start.day}–{end.day}"
+            draw.ellipse([x0 + pad, y - self.s(3), x0 + pad + self.s(6), y + self.s(3)], fill=ctx.accent)
+            draw.text((x0 + pad + self.s(14), y), span, font=font, fill=ctx.accent, anchor="lm")
+            name_x = x0 + pad + self.s(70)
+            draw.text((name_x, y), self._fit_text(draw, name, font, x1 - pad - name_x),
+                      font=font, fill=ctx.text, anchor="lm")
+            y += line_h
+        if len(shown) < len(groups):
+            draw.text((x0 + pad + self.s(14), y), f"+{len(groups) - len(shown)} more",
+                      font=font, fill=ctx.muted, anchor="lm")
+        return True
+
+
+if __name__ == "__main__":
+    # Standalone preview: python3 calendar_panel.py [YYYY-MM] [out.png]
+    import sys
+    import os
+    base = os.path.dirname(os.path.abspath(__file__)) + "/fonts/"
+    ym = sys.argv[1] if len(sys.argv) > 1 else datetime.date.today().strftime("%Y-%m")
+    out = sys.argv[2] if len(sys.argv) > 2 else "calendar_preview.png"
+    y, m = map(int, ym.split("-"))
+    panel = CalendarPanel(320, 450, base, {"COUNTRY": "TW"})
+    canvas = Image.new("RGB", (320, 450))
+    panel.render(canvas, y, m)
+    canvas.save(out)
+    print(f"saved {out}")

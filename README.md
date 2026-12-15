@@ -301,6 +301,30 @@ WeatherPiTFT now uses [Open-Meteo](https://open-meteo.com/), which is free for n
 * the `UPDATE` timer defines how often the API will be called in seconds.
 * `RELOAD` defines who often the information on the display will be updated 
 
+#### calendar panel
+Swipe left from the LCD input panel (or right from the weather panel) to show a monthly calendar.
+Swipe **up/down** to change the month, **tap** to jump back to the current month.
+```
+  "CALENDAR": {
+    "COUNTRY": "TW",
+    "LANGUAGE": null,
+    "FIRST_WEEKDAY": 6,
+    "FOLLOW_THEME": false,
+    "IDLE_RETURN": true,
+    "HOLIDAYS": {
+      "2026-12-24": "Christmas Eve"
+    }
+  },
+```
+* `COUNTRY` / `SUBDIV` / `LANGUAGE`: passed to the optional [`holidays`](https://pypi.org/project/holidays/) package (`pip3 install holidays`). Set `COUNTRY` to `null` to disable it.
+* `HOLIDAYS`: extra holidays (`"YYYY-MM-DD": "Name"`); an empty name removes a holiday coming from the package.
+* `FIRST_WEEKDAY`: `0` = Monday … `6` = Sunday.
+* `FOLLOW_THEME`: `false` uses the paper-style colours, `true` uses the theme background/font colours.
+* `IDLE_RETURN`: return to the weather panel after 60s idle (`false` keeps the calendar and only resets the month).
+* Optional: `PALETTES` (12 × `[[accent RGB], [tint RGB]]`), `FONT_BOLD`, `FONT_MEDIUM` (e.g. a CJK font for `"LANGUAGE": "zh_TW"`).
+* Preview without a display: `python3 calendar_panel.py 2026-02 preview.png`
+* Extend the bottom area by adding a decorator to `State.CALENDAR.decorators` — see `calendar_panel.py`.
+
 ### theme file and theme options
 set your theme file [darcula.theme, light.theme or example.theme] in `config.json`
 ```

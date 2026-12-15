@@ -48,6 +48,8 @@ import pygame.gfxdraw
 import requests
 from PIL import Image, ImageDraw, ImageFont
 
+from calendar_panel import CalendarPanel, shift_month
+
 try:
     from luma.core.device import linux_framebuffer
 except ImportError:
@@ -239,7 +241,8 @@ class State:
     DEVICE = None
     PWM = None
     CURRENT_PANEL = 0
-    MAX_PANELS = 2
+    MAX_PANELS = 3
+    PANEL_WEATHER, PANEL_LCD, PANEL_CALENDAR = 0, 1, 2
     SWIPE_THRESHOLD = 50
     SWITCHING_INPUT = False
     HOVERED_BUTTON = None
@@ -275,6 +278,11 @@ class State:
     PARTICLE_LIST = []
     ANIME_X = 0
     ANIME_Y = 0
+
+    # Calendar State
+    CALENDAR = None          # CalendarPanel instance
+    CAL_OFFSET = 0           # months relative to the current month
+    CAL_LAST_DATE = None     # last rendered date (redraw after midnight)
 
 # Moon Caching
 LAST_MOON_AGE = -1.0
@@ -908,6 +916,11 @@ def align_left(size):
 def centered(size):
     return (SURFACE_WIDTH / 2) - (size / 2)
 
+# Calendar panel occupies the surface above the footer/status bar
+CALENDAR_HEIGHT = STATUS_AXIS_Y - 10
+State.CALENDAR = CalendarPanel(SURFACE_WIDTH, CALENDAR_HEIGHT, FONT_PATH,
+                               config.get('CALENDAR', {}), zoom=ZOOM)
+
 class Update(object):
 
     @staticmethod
@@ -1229,6 +1242,19 @@ class Update(object):
                 draw.text((SURFACE_WIDTH // 2, y_t + btn_h // 2), txt, font=FONT_HUGE_BOLD, fill=text_color, anchor="mm")
 
     @staticmethod
+    def _draw_calendar_panel(img: Image.Image) -> None:
+        """Draws the monthly calendar (see calendar_panel.py)."""
+        today = datetime.date.today()
+        year, month = shift_month(today.year, today.month, State.CAL_OFFSET)
+        try:
+            State.CALENDAR.render(img, year, month, today=today,
+                                  theme_bg=BACKGROUND, theme_text=MAIN_FONT_COLOR)
+        except Exception as e:
+            logger.warning(f"Calendar rendering failed: {e}")
+            DrawString(ImageDraw.Draw(img), "Calendar Unavailable", FONT_BIG_BOLD, RED, 100).center(1, 0)
+        State.CAL_LAST_DATE = today
+
+    @staticmethod
     def _draw_footer(draw: ImageDraw.Draw) -> None:
         """Draws the footer status bar with page indicators and IP address."""
         dot_y, dot_spacing, start_x = STATUS_AXIS_Y + 5, 15, 20
@@ -1245,7 +1271,7 @@ class Update(object):
     @staticmethod
     def create_surface() -> Image.Image:
         """Main rendering method for the weather and control panels."""
-        if not State.JSON_DATA: return
+        if not State.JSON_DATA and State.CURRENT_PANEL != State.PANEL_CALENDAR: return
 
         # Handle Dynamic Theme Switching
         if config.get('DYNAMIC_THEME'):
@@ -1294,6 +1320,10 @@ class Update(object):
         elif State.CURRENT_PANEL == 1:
             # --- Panel 1: LCD Input Control ---
             Update._draw_lcd_control_panel(draw)
+
+        elif State.CURRENT_PANEL == State.PANEL_CALENDAR:
+            # --- Panel 2: Monthly Calendar ---
+            Update._draw_calendar_panel(new_img)
 
         # 2. Footer
         Update._draw_footer(draw)
@@ -1595,9 +1625,21 @@ def loop() -> None:
         # Check idle timeout (60 seconds)
         if State.CURRENT_PANEL != 0:
             if pygame.time.get_ticks() - last_interaction_time > 60000:
-                logger.info("Panel idle timeout reached. Switching back to Weather Panel.")
-                State.CURRENT_PANEL = 0
-                Update.create_surface()
+                if State.CURRENT_PANEL == State.PANEL_CALENDAR and not State.CALENDAR.idle_return:
+                    # Stay on the calendar, but snap back to the current month
+                    if State.CAL_OFFSET != 0:
+                        State.CAL_OFFSET = 0
+                        Update.create_surface()
+                    last_interaction_time = pygame.time.get_ticks()
+                else:
+                    logger.info("Panel idle timeout reached. Switching back to Weather Panel.")
+                    State.CURRENT_PANEL = 0
+                    State.CAL_OFFSET = 0
+                    Update.create_surface()
+
+        # Redraw the calendar after midnight so "today" stays correct
+        if State.CURRENT_PANEL == State.PANEL_CALENDAR and State.CAL_LAST_DATE != datetime.date.today():
+            Update.create_surface()
 
         any_dirty = False
 
@@ -1616,7 +1658,7 @@ def loop() -> None:
             draw_fps()
             dynamic_changed = True
 
-        if ANIMATION and State.PARTICLES:
+        if ANIMATION and State.PARTICLES and State.CURRENT_PANEL != State.PANEL_CALENDAR:
             State.PARTICLES.move(State.DYNAMIC_SURF, State.PARTICLE_LIST)
             dynamic_changed = True
 
@@ -1721,9 +1763,20 @@ def loop() -> None:
                                         break
 
                         Update.create_surface()
+                    elif (State.CURRENT_PANEL == State.PANEL_CALENDAR
+                          and abs(dy) > State.SWIPE_THRESHOLD and abs(dy) > abs(dx)):
+                        # Calendar: swipe up -> next month, swipe down -> previous month
+                        State.CAL_OFFSET += 1 if dy < 0 else -1
+                        logger.info(f"Calendar month offset: {State.CAL_OFFSET}")
+                        Update.create_surface()
                     elif dist_sq < DRAG_THRESHOLD * DRAG_THRESHOLD: # It's a clean tap/click
                         if duration <= 500:
-                            if State.CURRENT_PANEL == 1:
+                            if State.CURRENT_PANEL == State.PANEL_CALENDAR:
+                                # Tap: jump back to the current month
+                                if State.CAL_OFFSET != 0:
+                                    State.CAL_OFFSET = 0
+                                    Update.create_surface()
+                            elif State.CURRENT_PANEL == 1:
                                 sy = (event.pos[1] - FIT_SCREEN[1])
                                 available_height = SURFACE_HEIGHT - 80
                                 btn_h = available_height // 3
