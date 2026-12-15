@@ -317,7 +317,7 @@ Swipe **up/down** to change the month, **tap** to jump back to the current month
     }
   },
 ```
-* `COUNTRY` / `SUBDIV` / `LANGUAGE`: passed to the optional [`holidays`](https://pypi.org/project/holidays/) package (`pip3 install holidays`). Set `COUNTRY` to `null` to disable it.
+* `COUNTRY` / `SUBDIV` / `LANGUAGE`: passed to the optional [`holidays`](https://pypi.org/project/holidays/) package (`pip3 install holidays`). Set `COUNTRY` to `null` to disable it. `LANGUAGE` defaults to `en_US` (independent of the system `LANG`); non-Latin languages such as `zh_TW` also need a matching font (`FONT_BOLD` / `FONT_MEDIUM`).
 * `HOLIDAYS`: extra holidays (`"YYYY-MM-DD": "Name"`); an empty name removes a holiday coming from the package.
 * `FIRST_WEEKDAY`: `0` = Monday … `6` = Sunday.
 * `FOLLOW_THEME`: `true` (default) uses the theme background/font colours (day/night), `false` always uses the paper-style colours.

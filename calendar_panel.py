@@ -103,7 +103,11 @@ class HolidayProvider:
     def __init__(self, cal_config: dict):
         self.country = cal_config.get("COUNTRY")
         self.subdiv = cal_config.get("SUBDIV")
-        self.language = cal_config.get("LANGUAGE")
+        # Always pass an explicit language: otherwise the holidays package picks one
+        # from the LANG environment variable, which differs between machines/sudo
+        # (e.g. en_GB is unsupported for TW and falls back to Chinese names, which
+        # Latin-only fonts like Roboto cannot render).
+        self.language = cal_config.get("LANGUAGE") or "en_US"
         self.custom = cal_config.get("HOLIDAYS", {}) or {}
         self._cache = {}
 
