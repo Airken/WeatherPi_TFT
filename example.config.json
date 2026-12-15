@@ -14,7 +14,8 @@
     "SHOW_FPS": false,
     "SHOW_API_STATS": true,
     "MOUSE": false,
-    "GRID_SIZE": false
+    "GRID_SIZE": false,
+    "PRECIP_ANIMATION": false
   },
   "LATITUDE": 24.96,
   "LONGITUDE": 121.54,
@@ -40,11 +41,12 @@
     "COUNTRY": "TW",
     "LANGUAGE": null,
     "FIRST_WEEKDAY": 6,
-    "FOLLOW_THEME": false,
+    "FOLLOW_THEME": true,
     "IDLE_RETURN": true,
     "HOLIDAYS": {
       "2026-12-24": "Christmas Eve"
-    }
+    },
+    "UPCOMING_DAYS": 30
   },
   "ENV": "Pi"
 }

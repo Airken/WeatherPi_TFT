@@ -54,6 +54,39 @@ def shift_month(year: int, month: int, offset: int) -> tuple:
     return year + m // 12, m % 12 + 1
 
 
+def blend(a: tuple, b: tuple, t: float) -> tuple:
+    """Linear blend from colour a (t=0) to colour b (t=1)."""
+    return tuple(int(round(a[i] * (1 - t) + b[i] * t)) for i in range(3))
+
+
+def is_dark(color: tuple) -> bool:
+    r, g, b = color[:3]
+    return (0.299 * r + 0.587 * g + 0.114 * b) < 128
+
+
+def season_colors(month: int, background: tuple, palettes: list = None) -> dict:
+    """
+    Shared accent colours for all panels, derived from the month and the
+    current theme background.
+
+    Returns dict with:
+      accent      - solid fill colour (header band, today circle)
+      accent_text - accent for text/lines on ``background`` (lighter on dark themes)
+      tint        - subtle accent-tinted surface on ``background``
+    """
+    if isinstance(palettes, list) and len(palettes) == 12:
+        accent = tuple(palettes[month - 1][0])
+    else:
+        accent = SEASON_PALETTES[(month - 1) // 3][0]
+    bg = tuple(background[:3])
+    dark = is_dark(bg)
+    return {
+        "accent": accent,
+        "accent_text": blend(accent, (255, 255, 255), 0.4) if dark else accent,
+        "tint": blend(accent, bg, 0.72 if dark else 0.78),
+    }
+
+
 # --------------------------------------------------------------------------
 # Holidays
 # --------------------------------------------------------------------------
@@ -129,7 +162,7 @@ class CalendarContext:
     year: int
     month: int
     today: datetime.date
-    accent: tuple
+    accent: tuple                      # accent for text/lines on bg
     tint: tuple
     bg: tuple
     text: tuple
@@ -147,7 +180,7 @@ class CalendarPanel:
         self.zoom = zoom
         self.font_path = font_path
         self.first_weekday = int(self.cfg.get("FIRST_WEEKDAY", 6))  # 6 = Sunday
-        self.follow_theme = bool(self.cfg.get("FOLLOW_THEME", False))
+        self.follow_theme = bool(self.cfg.get("FOLLOW_THEME", True))
         # Return to the weather panel after the global idle timeout?
         self.idle_return = bool(self.cfg.get("IDLE_RETURN", True))
         self.holidays = HolidayProvider(self.cfg)
@@ -174,12 +207,9 @@ class CalendarPanel:
             }
         return self._fonts
 
-    def palette(self, month: int) -> tuple:
-        custom = self.cfg.get("PALETTES")  # optional list of 12 [accent, tint]
-        if isinstance(custom, list) and len(custom) == 12:
-            a, t = custom[month - 1]
-            return tuple(a), tuple(t)
-        return SEASON_PALETTES[(month - 1) // 3]
+    def colors(self, month: int, background: tuple) -> dict:
+        """Accent colours for ``month`` on ``background`` (see season_colors)."""
+        return season_colors(month, background, self.cfg.get("PALETTES"))
 
     @staticmethod
     def _fit_text(draw, text, font, max_w):
@@ -191,18 +221,20 @@ class CalendarPanel:
 
     # ---- main entry ------------------------------------------------------
     def render(self, img: Image.Image, year: int, month: int, today: datetime.date = None,
-               theme_bg: tuple = None, theme_text: tuple = None) -> CalendarContext:
+               theme_bg: tuple = None, theme_text: tuple = None,
+               theme_muted: tuple = None) -> CalendarContext:
         """Draws the calendar into ``img`` occupying (0, 0, width, height)."""
         today = today or datetime.date.today()
         draw = ImageDraw.Draw(img)
         f = self.fonts
         W, H = self.width, self.height
-        accent, tint = self.palette(month)
-
         if self.follow_theme and theme_bg and theme_text:
-            bg, text, muted = tuple(theme_bg[:3]), tuple(theme_text[:3]), PAPER_MUTED
+            bg, text = tuple(theme_bg[:3]), tuple(theme_text[:3])
+            muted = tuple(theme_muted[:3]) if theme_muted else PAPER_MUTED
         else:
             bg, text, muted = PAPER_BG, PAPER_TEXT, PAPER_MUTED
+        col = self.colors(month, bg)
+        accent, accent_text, tint = col["accent"], col["accent_text"], col["tint"]
 
         # Card background
         draw.rectangle([0, 0, W, H], fill=bg)
@@ -234,7 +266,7 @@ class CalendarPanel:
         col_w = W / 7
         order = [(self.first_weekday + i) % 7 for i in range(7)]  # 0=Mon .. 6=Sun
         for col, wd in enumerate(order):
-            color = accent if wd >= 5 else text
+            color = accent_text if wd >= 5 else text
             draw.text((col_w * col + col_w / 2, bar_y0 + bar_h / 2), WEEKDAY_NAMES[wd],
                       font=f["weekday"], fill=color, anchor="mm")
 
@@ -255,7 +287,7 @@ class CalendarPanel:
                 cy = grid_y0 + r * row_h + row_h / 2
                 is_holiday = d in month_holidays
                 is_accent = d.weekday() >= 5 or is_holiday
-                color = accent if is_accent else text
+                color = accent_text if is_accent else text
                 font = f["day_bold"] if is_holiday else f["day"]
                 if d == today:
                     draw.ellipse([cx - r_today, cy - r_today, cx + r_today, cy + r_today], fill=accent)
@@ -264,11 +296,11 @@ class CalendarPanel:
                 if is_holiday:
                     dot_r = self.s(2)
                     dy = cy + r_today + self.s(1) if d != today else cy + r_today - self.s(5)
-                    dot_c = accent if d != today else WHITE
+                    dot_c = accent_text if d != today else WHITE
                     draw.ellipse([cx - dot_r, dy - dot_r, cx + dot_r, dy + dot_r], fill=dot_c)
 
         # 4) Extras area (decorators)
-        ctx = CalendarContext(year=year, month=month, today=today, accent=accent, tint=tint,
+        ctx = CalendarContext(year=year, month=month, today=today, accent=accent_text, tint=tint,
                               bg=bg, text=text, muted=muted, holidays=month_holidays,
                               extras_box=(0, grid_y1, W, H), fonts=f)
         draw.line([self.s(12), grid_y1, W - self.s(12), grid_y1], fill=tint, width=max(1, self.s(1)))
@@ -310,6 +342,15 @@ class CalendarPanel:
         return groups
 
     # ---- default decorator ----------------------------------------------
+    def next_holiday(self, today: datetime.date, within_days: int = 30):
+        """Returns (start, end, label) of the next/ongoing holiday group, or None."""
+        found = self.holidays.get_range(today - datetime.timedelta(days=7),
+                                        today + datetime.timedelta(days=within_days))
+        for start, end, label in self.group_holidays(found):
+            if end >= today:
+                return start, end, label
+        return None
+
     def draw_holiday_list(self, img, draw, ctx: CalendarContext) -> bool:
         """Lists the month's holidays (consecutive days merged)."""
         x0, y0, x1, y1 = ctx.extras_box

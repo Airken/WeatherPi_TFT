@@ -309,8 +309,9 @@ Swipe **up/down** to change the month, **tap** to jump back to the current month
     "COUNTRY": "TW",
     "LANGUAGE": null,
     "FIRST_WEEKDAY": 6,
-    "FOLLOW_THEME": false,
+    "FOLLOW_THEME": true,
     "IDLE_RETURN": true,
+    "UPCOMING_DAYS": 30,
     "HOLIDAYS": {
       "2026-12-24": "Christmas Eve"
     }
@@ -319,9 +320,10 @@ Swipe **up/down** to change the month, **tap** to jump back to the current month
 * `COUNTRY` / `SUBDIV` / `LANGUAGE`: passed to the optional [`holidays`](https://pypi.org/project/holidays/) package (`pip3 install holidays`). Set `COUNTRY` to `null` to disable it.
 * `HOLIDAYS`: extra holidays (`"YYYY-MM-DD": "Name"`); an empty name removes a holiday coming from the package.
 * `FIRST_WEEKDAY`: `0` = Monday … `6` = Sunday.
-* `FOLLOW_THEME`: `false` uses the paper-style colours, `true` uses the theme background/font colours.
+* `FOLLOW_THEME`: `true` (default) uses the theme background/font colours (day/night), `false` always uses the paper-style colours.
+* `UPCOMING_DAYS`: show the next holiday under the date on the weather page if it is within this many days (`0` disables).
 * `IDLE_RETURN`: return to the weather panel after 60s idle (`false` keeps the calendar and only resets the month).
-* Optional: `PALETTES` (12 × `[[accent RGB], [tint RGB]]`), `FONT_BOLD`, `FONT_MEDIUM` (e.g. a CJK font for `"LANGUAGE": "zh_TW"`).
+* Optional: `PALETTES` (12 × `[[accent RGB], [tint RGB]]`, the accent is shared by all panels), `FONT_BOLD`, `FONT_MEDIUM` (e.g. a CJK font for `"LANGUAGE": "zh_TW"`).
 * Preview without a display: `python3 calendar_panel.py 2026-02 preview.png`
 * Extend the bottom area by adding a decorator to `State.CALENDAR.decorators` — see `calendar_panel.py`.
 
@@ -346,6 +348,9 @@ set your theme file [darcula.theme, light.theme or example.theme] in `config.jso
         * for 12h clock with am and pm support you can use `"%I:%M:%S %p"` instead of `"%H:%M:%S"` for a 24h clock in `yourTheme.DATE_FORMAT.TIME`
         * for imperial like date format just change `"%A - %d. %b %Y"` to `"%A - %b %d %Y"` in `yourTheme.DATE_FORMAT.DATE`
     * or create your own theme with your fonts and add it to your config/theme`
+* all panels share a **seasonal accent colour** (Q1 blue, Q2 red, Q3 orange, Q4 green) for the city name, holiday hint and calendar; it is lightened automatically on dark themes
+* optional theme keys: `COLOR.MUTED` (secondary text), `COLOR.INACTIVE` (inactive page dots), `FONT.TINY_SIZE`, `FONT.TEMP_SIZE`
+* `DISPLAY.PRECIP_ANIMATION` (default `false`) re-enables the small rain/snow particle animation next to the rain probability
 
 ### setup the services
 

@@ -6,26 +6,31 @@
     "SUNRISE_SUNSET": "%H:%M"
   },
   "COLOR": {
-    "BACKGROUND": [10, 10, 10],
-    "MAIN_FONT": [255, 255, 255],
+    "BACKGROUND": [18, 18, 20],
+    "MAIN_FONT": [240, 240, 240],
+    "MUTED": [150, 150, 155],
     "BLACK": [0, 0, 0],
-    "DARK_GRAY": [66, 66, 66],
+    "DARK_GRAY": [70, 70, 74],
+    "INACTIVE": [70, 70, 74],
     "WHITE": [255, 255, 255],
-    "RED": [214, 74, 75],
-    "GREEN": [106, 135, 89],
-    "BLUE": [52, 152, 219],
-    "YELLOW": [187, 181, 41],
-    "ORANGE": [204, 120, 50],
-    "VIOLET": [152, 118, 170]
+    "RED": [242, 139, 130],
+    "GREEN": [129, 201, 149],
+    "BLUE": [110, 170, 245],
+    "YELLOW": [253, 214, 99],
+    "ORANGE": [240, 150, 60],
+    "VIOLET": [197, 138, 249]
   },
   "FONT": {
-    "MEDIUM": "JetBrainsMono-Medium.ttf",
-    "BOLD": "JetBrainsMono-Bold.ttf",
-    "DATE_SIZE": 14,
-    "CLOCK_SIZE": 72,
-    "SMALL_SIZE": 14,
-    "STD_SIZE": 18,
-    "BIG_SIZE": 32,
-    "TEMP": "Audiowide-Regular.ttf"
+    "MEDIUM": "Roboto-Medium.ttf",
+    "BOLD": "Roboto-Bold.ttf",
+    "MONO": "Roboto-Medium.ttf",
+    "TEMP": "Roboto-Bold.ttf",
+    "DATE_SIZE": 15,
+    "CLOCK_SIZE": 76,
+    "SMALL_SIZE": 15,
+    "STD_SIZE": 19,
+    "BIG_SIZE": 30,
+    "TINY_SIZE": 12,
+    "TEMP_SIZE": 76
   }
 }

@@ -46,9 +46,9 @@ os.environ['SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH'] = '1'
 import pygame
 import pygame.gfxdraw
 import requests
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from calendar_panel import CalendarPanel, shift_month
+from calendar_panel import CalendarPanel, blend, is_dark, season_colors, shift_month
 
 try:
     from luma.core.device import linux_framebuffer
@@ -96,54 +96,76 @@ last_theme = None
 ICON_CACHE = {}
 BBOX_CACHE = {}
 BLACK = DARK_GRAY = WHITE = RED = GREEN = BLUE = YELLOW = ORANGE = VIOLET = None
-BACKGROUND = MAIN_FONT_COLOR = COLOR_LIST = None
-FONT_SMALL = FONT_SMALL_BOLD = FONT_STD = FONT_STD_BOLD = FONT_BIG = FONT_BIG_BOLD = FONT_HUGE_BOLD = DATE_FONT = CLOCK_FONT = None
-DATE_SIZE = CLOCK_SIZE = SMALL_SIZE = STD_SIZE = BIG_SIZE = HUGE_SIZE = None
+BACKGROUND = MAIN_FONT_COLOR = MUTED_COLOR = INACTIVE_COLOR = COLOR_LIST = None
+ACCENT = ACCENT_TEXT = ACCENT_TINT = None
+ACCENT_MONTH = None
+FONT_TINY = FONT_SMALL = FONT_SMALL_BOLD = FONT_STD = FONT_STD_BOLD = FONT_BIG = FONT_BIG_BOLD = FONT_HUGE_BOLD = DATE_FONT = CLOCK_FONT = None
+DATE_SIZE = CLOCK_SIZE = TINY_SIZE = SMALL_SIZE = STD_SIZE = BIG_SIZE = HUGE_SIZE = None
 
-def load_theme(theme_file):
+
+def update_accent(force=False):
+    """Recomputes the seasonal accent colours shared by all panels."""
+    global ACCENT, ACCENT_TEXT, ACCENT_TINT, ACCENT_MONTH
+    month = datetime.date.today().month
+    if not force and month == ACCENT_MONTH and ACCENT is not None:
+        return
+    colors = season_colors(month, BACKGROUND, config.get('CALENDAR', {}).get('PALETTES'))
+    ACCENT, ACCENT_TEXT, ACCENT_TINT = colors['accent'], colors['accent_text'], colors['tint']
+    ACCENT_MONTH = month
+
+
+def load_theme(theme_file, force=False):
     global theme, last_theme, BLACK, DARK_GRAY, WHITE, RED, GREEN, BLUE, YELLOW, ORANGE, VIOLET
-    global BACKGROUND, MAIN_FONT_COLOR, COLOR_LIST
-    global FONT_SMALL, FONT_SMALL_BOLD, FONT_STD, FONT_STD_BOLD, FONT_BIG, FONT_BIG_BOLD, FONT_HUGE_BOLD, DATE_FONT, CLOCK_FONT, TEMP_FONT
-    global DATE_SIZE, CLOCK_SIZE, SMALL_SIZE, STD_SIZE, BIG_SIZE, HUGE_SIZE, ICON_CACHE
+    global BACKGROUND, MAIN_FONT_COLOR, MUTED_COLOR, INACTIVE_COLOR, COLOR_LIST
+    global FONT_TINY, FONT_SMALL, FONT_SMALL_BOLD, FONT_STD, FONT_STD_BOLD, FONT_BIG, FONT_BIG_BOLD, FONT_HUGE_BOLD, DATE_FONT, CLOCK_FONT, TEMP_FONT
+    global DATE_SIZE, CLOCK_SIZE, TINY_SIZE, SMALL_SIZE, STD_SIZE, BIG_SIZE, HUGE_SIZE, ICON_CACHE
 
-    if theme_file == last_theme:
+    if theme_file == last_theme and not force:
         return
 
-    # Clear icon cache on theme change to handle color-filled icons correctly
+    # Clear caches on theme change (colour-filled icons, font-dependent text sizes)
     ICON_CACHE.clear()
+    BBOX_CACHE.clear()
 
     theme_settings = open(PATH + theme_file).read()
     theme = json.loads(theme_settings)
     last_theme = theme_file
+    col, fnt = theme["COLOR"], theme["FONT"]
 
     # --- Colors ---
-    BLACK = tuple(theme["COLOR"]["BLACK"])
-    DARK_GRAY = tuple(theme["COLOR"]["DARK_GRAY"])
-    WHITE = tuple(theme["COLOR"]["WHITE"])
-    RED = tuple(theme["COLOR"]["RED"])
-    GREEN = tuple(theme["COLOR"]["GREEN"])
-    BLUE = tuple(theme["COLOR"]["BLUE"])
-    YELLOW = tuple(theme["COLOR"]["YELLOW"])
-    ORANGE = tuple(theme["COLOR"]["ORANGE"])
-    VIOLET = tuple(theme["COLOR"]["VIOLET"])
-    BACKGROUND = tuple(theme["COLOR"]["BACKGROUND"])
-    MAIN_FONT_COLOR = tuple(theme["COLOR"]["MAIN_FONT"])
+    BLACK = tuple(col["BLACK"])
+    DARK_GRAY = tuple(col["DARK_GRAY"])
+    WHITE = tuple(col["WHITE"])
+    RED = tuple(col["RED"])
+    GREEN = tuple(col["GREEN"])
+    BLUE = tuple(col["BLUE"])
+    YELLOW = tuple(col["YELLOW"])
+    ORANGE = tuple(col["ORANGE"])
+    VIOLET = tuple(col["VIOLET"])
+    BACKGROUND = tuple(col["BACKGROUND"])
+    MAIN_FONT_COLOR = tuple(col["MAIN_FONT"])
+    MUTED_COLOR = tuple(col.get("MUTED", blend(MAIN_FONT_COLOR, BACKGROUND, 0.45)))
+    INACTIVE_COLOR = tuple(col.get("INACTIVE", DARK_GRAY))
     COLOR_LIST = [BLUE, (BLUE[0], 210, BLUE[2]), (BLUE[0], 100, 255)]
+    update_accent(force=True)
 
     # --- Fonts ---
-    DATE_SIZE = int(theme["FONT"]["DATE_SIZE"] * ZOOM)
-    CLOCK_SIZE = int(theme["FONT"]["CLOCK_SIZE"] * ZOOM)
+    DATE_SIZE = int(fnt["DATE_SIZE"] * ZOOM)
+    CLOCK_SIZE = int(fnt["CLOCK_SIZE"] * ZOOM)
     CLOCK_SIZE += 8 if not PORTRAIT_MODE else 0
-    SMALL_SIZE = int(theme["FONT"]["SMALL_SIZE"] * ZOOM)
-    STD_SIZE = int(theme["FONT"]["STD_SIZE"] * ZOOM)
-    BIG_SIZE = int(theme["FONT"]["BIG_SIZE"] * ZOOM)
+    SMALL_SIZE = int(fnt["SMALL_SIZE"] * ZOOM)
+    TINY_SIZE = int(fnt.get("TINY_SIZE", fnt["SMALL_SIZE"] - 3) * ZOOM)
+    STD_SIZE = int(fnt["STD_SIZE"] * ZOOM)
+    BIG_SIZE = int(fnt["BIG_SIZE"] * ZOOM)
     HUGE_SIZE = int(BIG_SIZE * 2.2) # Reverted to 2.2 for Roboto proportionality
+    temp_size = int(fnt["TEMP_SIZE"] * ZOOM) if "TEMP_SIZE" in fnt else HUGE_SIZE
 
     def get_font(name_key, font_size, bold=False):
-        font_name = theme["FONT"]["BOLD" if bold else "MEDIUM"]
-        if name_key == "MONO": font_name = theme["FONT"]["MONO"]
+        font_name = fnt["BOLD" if bold else "MEDIUM"]
+        if name_key == "MONO": font_name = fnt.get("MONO", fnt["MEDIUM"])
         return ImageFont.truetype(FONT_PATH + font_name, font_size)
 
+    FONT_TINY = get_font("MEDIUM", TINY_SIZE)
     FONT_SMALL = get_font("MEDIUM", SMALL_SIZE)
     FONT_SMALL_BOLD = get_font("BOLD", SMALL_SIZE, True)
     FONT_STD = get_font("MEDIUM", STD_SIZE)
@@ -151,9 +173,9 @@ def load_theme(theme_file):
     FONT_BIG = get_font("MEDIUM", BIG_SIZE)
     FONT_BIG_BOLD = get_font("BOLD", BIG_SIZE, True)
     FONT_HUGE_BOLD = get_font("BOLD", HUGE_SIZE, True)
-    DATE_FONT = get_font("BOLD", DATE_SIZE, True)
+    DATE_FONT = get_font("MEDIUM", DATE_SIZE)
     CLOCK_FONT = get_font("MONO", CLOCK_SIZE)
-    TEMP_FONT = ImageFont.truetype(FONT_PATH + theme["FONT"]["TEMP"], HUGE_SIZE)
+    TEMP_FONT = ImageFont.truetype(FONT_PATH + fnt.get("TEMP", fnt["BOLD"]), temp_size)
 
 # Temporary setup for initial sizing (ZOOM, PORTRAIT_MODE depend on config but load_theme needs them)
 PORTRAIT_MODE = (int(config["DISPLAY"]["HEIGHT"]) > int(config["DISPLAY"]["WIDTH"]))
@@ -252,6 +274,7 @@ class State:
     WEATHER_DIRTY = True
     LAST_TIME_STR = ""
     LAST_DATE_STR = ""
+    LAST_TIME_THEME = None
     LAST_STATUS_STATE = (None, None, None)
     FINAL_IMG = None
     COMPOSITION_SURF = None
@@ -584,7 +607,7 @@ State.WEATHER_SURF = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROU
 clock = pygame.time.Clock()
 
 # Refine theme with correct ZOOM
-load_theme(config["THEME"])
+load_theme(config["THEME"], force=True)
 
 
 def quit_all():
@@ -875,37 +898,29 @@ class DrawImage:
             self.img.paste(self.image, (int(draw_x), int(draw_y)))
 
 
-# --- 8. Layout Constants (Modern Dashboard) ---
+# --- 8. Layout Constants (Modern Dashboard, 320x480 reference) ---
 MARGIN = 8
-TITLE_Y = 5
-HEADER_Y = 25
-SUBHEADER_Y = 95
-HERO_Y = 115 # Moved up from 130
-STATS_Y = 220 # Moved up from 235
-MOON_Y = 285 # Moved up from 295
-FORECAST_Y = 350 # Moved up from 360
+TITLE_Y = 16          # city name (center line)
+CLOCK_Y = 64          # clock (center line)
+DATE_Y = 112          # date (center line)
+HOLIDAY_Y = 131       # upcoming holiday hint (center line)
+HERO_Y = 146          # top of the hero icon
+STATS_Y = 256         # first stats row (center line)
+STATS_ROW_H = 30
+HOURLY_Y = 300        # top of the 12h chart
+HOURLY_H = 72
+HOURLY_HOURS = 12
+FORECAST_Y = 374      # top of the forecast day labels
+FORECAST_DAYS = 4
 STATUS_AXIS_Y = 460
+SUBHEADER_Y = 95      # landscape fallback
+HEADER_Y = 25         # LCD panel title
 
 # Component Sizes
-HERO_ICON_SIZE = 95
-STATS_ICON_SIZE = 18
-FORECAST_ICON_SIZE = 55
-MOONICON_SIZE = 45
-
-# Forecast Configuration - Perfectly center 3 blocks
-if PORTRAIT_MODE:
-    FORECAST_SLICES = 3
-else:
-    FORECAST_SLICES = 6
-
-FORECAST_INDEX1 = 0
-FORECAST_INDEX2 = 1
-FORECAST_INDEX3 = 2
-
-
-FORECAST_INDEX1 = FORECAST_SLICES - 3
-FORECAST_INDEX2 = FORECAST_SLICES - 2
-FORECAST_INDEX3 = FORECAST_SLICES - 1
+HERO_ICON_SIZE = 86
+STATS_ICON_SIZE = 16
+FORECAST_ICON_SIZE = 40
+MOONICON_SIZE = 14
 
 def align_right(size):
     return SURFACE_WIDTH - size - 10
@@ -915,6 +930,46 @@ def align_left(size):
 
 def centered(size):
     return (SURFACE_WIDTH / 2) - (size / 2)
+
+
+def z(v):
+    """Scales a 320x480 reference coordinate to the surface (ZOOM)."""
+    return int(round(v * ZOOM))
+
+
+SHADOW_CACHE = {}
+
+
+def paste_icon(img, name, x, y, size, fill=None, angle=None, shadow=False):
+    """
+    Pastes icon ``name`` (scaled to ``size`` reference px) with its top-left at pixel (x, y).
+    ``shadow`` adds a soft drop shadow on light themes so white cloud icons stay visible.
+    """
+    source = images.get(name, images['unknown'])
+    icon = DrawImage(img, source, size=size, fillcolor=fill, angle=angle)
+    if shadow and not is_dark(BACKGROUND):
+        key = (name, size, BACKGROUND)
+        if key not in SHADOW_CACHE:
+            pad = z(6)
+            alpha = icon.image.getchannel("A").point(lambda a: int(a * 0.35))
+            sh = Image.new("RGBA", (icon.image.width + 2 * pad, icon.image.height + 2 * pad), (0, 0, 0, 0))
+            sh.paste(Image.new("RGBA", icon.image.size, (60, 64, 67, 255)), (pad, pad), alpha)
+            SHADOW_CACHE[key] = (sh.filter(ImageFilter.GaussianBlur(z(3))), pad)
+        sh, pad = SHADOW_CACHE[key]
+        img.paste(sh, (int(x) - pad + z(1), int(y) - pad + z(2)), sh)
+    icon.draw_absolut_position((int(x), int(y)))
+
+
+CARDINALS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW']
+
+
+def wind_arrow_angle(cardinal):
+    """PIL rotation for the (upward) arrow icon so it points where the wind blows to."""
+    try:
+        heading_to = (CARDINALS.index(cardinal) * 22.5 + 180) % 360
+    except ValueError:
+        return None
+    return -heading_to or None
 
 # Calendar panel occupies the surface above the footer/status bar
 CALENDAR_HEIGHT = STATUS_AXIS_Y - 10
@@ -956,6 +1011,8 @@ class Update(object):
             "latitude": config['LATITUDE'], "longitude": config['LONGITUDE'],
             "current": "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m",
             "daily": "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max,precipitation_sum,snowfall_sum",
+            "hourly": "temperature_2m,precipitation_probability",
+            "forecast_hours": 36,
             "timezone": "auto", "models": config.get('OPEN_METEO_MODELS', 'best_match'),
             "wind_speed_unit": "kmh" if METRIC else "mph", "precipitation_unit": "mm",
             "temperature_unit": "celsius" if METRIC else "fahrenheit"
@@ -1017,8 +1074,17 @@ class Update(object):
                 }]
             },
             'daily': {'data': []},
+            'hourly': {'data': []},
             'stats': {'calls_remaining': 'Unlimited'}
         }
+
+        hourly = om_data.get('hourly', {})
+        for i, t in enumerate(hourly.get('time', [])):
+            transformed['hourly']['data'].append({
+                'ts': iso_to_timestamp(t),
+                'temp': hourly['temperature_2m'][i],
+                'pop': hourly['precipitation_probability'][i],
+            })
 
         for i in range(len(daily['time'])):
             d_icon, _ = WMO_MAPPING.get(daily['weather_code'][i], ("unknown", "Unknown"))
@@ -1112,7 +1178,7 @@ class Update(object):
             if pop == 0:
                 State.PRECIP_TYPE, State.PRECIP_COLOR = config['LOCALE']['PRECIP_STR'], GREEN
             else:
-                is_rain = daily_rain > daily_snow
+                is_rain = daily_rain >= daily_snow
                 State.PRECIP_TYPE = config['LOCALE']['RAIN_STR' if is_rain else 'SNOW_STR']
                 State.PRECIP_COLOR = BLUE if is_rain else WHITE
         except (KeyError, IndexError, TypeError):
@@ -1129,117 +1195,151 @@ class Update(object):
         draw_status(img, 'path', RED if State.PATH_ERROR else GREEN, 0)
 
     @staticmethod
-    def _draw_hero_area(draw: ImageDraw.Draw, img: Image.Image, curr: dict, temp_unit: str) -> tuple:
-        """
-        Draws the main weather icon, temperature, and description.
-
-        Returns:
-            tuple: The (x, y) starting position of the text block for vertical alignment.
-        """
-        temp_val = str(int(curr['temp']))
-        unit_str = temp_unit
-
-        # Get actual dimensions for both parts
-        temp_bbox = TEMP_FONT.getbbox(temp_val)
-        temp_w, temp_h = temp_bbox[2] - temp_bbox[0], temp_bbox[3] - temp_bbox[1]
-
-        unit_bbox = FONT_BIG_BOLD.getbbox(unit_str)
-        unit_w = unit_bbox[2] - unit_bbox[0]
-
+    def _draw_hero_area(draw: ImageDraw.Draw, img: Image.Image, curr: dict, temp_unit: str) -> None:
+        """Draws the main weather icon, temperature and description as a centered block."""
+        temp_val = str(int(round(curr['temp'])))
         desc_str = curr['weather']['description']
-        desc_bbox = FONT_SMALL.getbbox(desc_str)
-        desc_w, desc_h = desc_bbox[2] - desc_bbox[0], desc_bbox[3] - desc_bbox[1]
 
-        hero_gap = 15
-        total_text_w = temp_w + 5 + unit_w
-        total_hero_w = HERO_ICON_SIZE + hero_gap + max(total_text_w, desc_w)
-        start_x = (SURFACE_WIDTH - total_hero_w) // 2
+        temp_w = draw.textlength(temp_val, font=TEMP_FONT)
+        unit_w = draw.textlength(temp_unit, font=FONT_BIG_BOLD)
+        desc_w = draw.textlength(desc_str, font=FONT_SMALL)
+        icon_px, gap = z(HERO_ICON_SIZE), z(14)
+        text_w = max(temp_w + z(4) + unit_w, desc_w)
+        start_x = max(z(MARGIN), (SURFACE_WIDTH - (icon_px + gap + text_w)) / 2)
 
-        DrawImage(img, images[State.WEATHER_ICON], HERO_Y, size=HERO_ICON_SIZE).left(start_x)
-        text_block_x = start_x + HERO_ICON_SIZE + hero_gap
+        paste_icon(img, State.WEATHER_ICON, start_x, z(HERO_Y), HERO_ICON_SIZE, shadow=True)
+        tx = start_x + icon_px + gap
+        draw.text((tx, z(HERO_Y + 58)), temp_val, font=TEMP_FONT, fill=ORANGE, anchor="ls")
+        draw.text((tx + temp_w + z(4), z(HERO_Y + 8)), temp_unit, font=FONT_BIG_BOLD, fill=ORANGE, anchor="lt")
+        draw.text((tx, z(HERO_Y + 76)), desc_str, font=FONT_SMALL, fill=ACCENT_TEXT, anchor="lm")
 
-        text_gap = 8
-        total_text_h = temp_h + text_gap + desc_h
-        text_start_y = HERO_Y + (HERO_ICON_SIZE - total_text_h) // 2
-
-        # Draw temp value and unit
-        temp_x = text_block_x - temp_bbox[0]
-        DrawString(draw, temp_val, TEMP_FONT, ORANGE, text_start_y - 15).left(temp_x)
-        DrawString(draw, unit_str, FONT_BIG_BOLD, ORANGE, text_start_y - 5).left(temp_x + temp_w + 5)
-
-        # Draw description
-        DrawString(draw, desc_str, FONT_SMALL, GREEN, text_start_y + temp_h + 10).left(temp_x)
-
-        return (temp_x, temp_h, text_start_y)
+    @staticmethod
+    def _draw_stat(draw, img, x, y, icon, value, color=None, unit=None, icon_fill=None, angle=None) -> float:
+        """Draws one 'icon + value [unit]' cell centered on line y. Returns the value's right edge."""
+        paste_icon(img, icon, z(x), z(y) - z(STATS_ICON_SIZE) / 2, STATS_ICON_SIZE, fill=icon_fill, angle=angle)
+        vx = z(x + STATS_ICON_SIZE + 6)
+        draw.text((vx, z(y)), value, font=FONT_STD_BOLD, fill=color or MAIN_FONT_COLOR, anchor="lm")
+        right = vx + draw.textlength(value, font=FONT_STD_BOLD)
+        if unit:
+            draw.text((right + z(2), z(y + 2)), unit, font=FONT_TINY, fill=MUTED_COLOR, anchor="lm")
+        return right
 
     @staticmethod
     def _draw_stats_grid(draw: ImageDraw.Draw, img: Image.Image, curr: dict, daily: list, temp_unit: str) -> None:
-        """Draws the 3x2 grid of weather statistics."""
-        grid_y = STATS_Y
-        row_h = 30
-        col_w = SURFACE_WIDTH // 3
-        c1, c2, c3 = 10, col_w + 10, (col_w * 2) + 10
+        """Draws the 3x2 grid of weather statistics (icon + value)."""
+        c1, c2, c3 = 12, 118, 222
+        y1, y2 = STATS_Y, STATS_Y + STATS_ROW_H
 
         df_sun = theme["DATE_FORMAT"]["SUNRISE_SUNSET"]
         sunrise = convert_timestamp(daily[0]['sunrise_ts'], df_sun)
         sunset = convert_timestamp(daily[0]['sunset_ts'], df_sun)
 
-        # Row 1: Humidity | Rain | Sunrise
-        DrawImage(img, images['humidity'], grid_y, size=14).left(c1)
-        DrawString(draw, f"{int(curr['rh'])}%", FONT_STD_BOLD, BLUE, grid_y).left(c1 + 18)
+        # Row 1: Humidity | Rain probability | Sunrise
+        Update._draw_stat(draw, img, c1, y1, 'humidity', f"{int(curr['rh'])}%", BLUE)
+        pop_icon = 'precipsnow' if State.PRECIP_TYPE == config['LOCALE']['SNOW_STR'] else 'preciprain'
+        rain_right = Update._draw_stat(draw, img, c2, y1, pop_icon, f"{daily[0]['pop']}%", BLUE, icon_fill=BLUE)
+        Update._draw_stat(draw, img, c3, y1, 'sunrise', sunrise)
 
-        rain_str = f"R:{daily[0]['pop']}%"
-        rain_size = DrawString(draw, rain_str, FONT_STD_BOLD, State.PRECIP_COLOR, grid_y).left(c2)
+        # Optional precipitation particles next to the rain value
+        State.ANIME_X = int(rain_right / ZOOM + 6)
+        State.ANIME_Y = y1 - 12
 
-        # Update dynamic animation position (offset slightly from rain text)
-        # c2 already accounts for standard margin, left() adds 10*ZOOM more.
-        State.ANIME_X = int(10 + c2 + (rain_size[0] / ZOOM) + 5)
-        State.ANIME_Y = grid_y + 2
+        # Row 2: Wind | Feels like | Sunset
+        speed_unit = 'km/h' if METRIC else 'mph'
+        Update._draw_stat(draw, img, c1, y2, 'arrow', f"{curr['wind_cdir']} {int(round(curr['wind_spd']))}",
+                          unit=speed_unit, icon_fill=MUTED_COLOR, angle=wind_arrow_angle(curr['wind_cdir']))
+        draw.text((z(c2), z(y2)), "Feels", font=FONT_TINY, fill=MUTED_COLOR, anchor="lm")
+        draw.text((z(c2) + draw.textlength("Feels ", font=FONT_TINY), z(y2)),
+                  f"{int(round(curr['app_temp']))}°", font=FONT_STD_BOLD, fill=ORANGE, anchor="lm")
+        Update._draw_stat(draw, img, c3, y2, 'sunset', sunset)
 
-        DrawImage(img, images['sunrise'], grid_y, size=14).left(c3)
-        DrawString(draw, sunrise, FONT_STD_BOLD, MAIN_FONT_COLOR, grid_y).left(c3 + 18)
+    @staticmethod
+    def _draw_hourly(draw: ImageDraw.Draw, hourly: list) -> None:
+        """Draws the next-12h chart: temperature line over precipitation-probability bars."""
+        now = time.time()
+        points = [h for h in hourly if h.get('ts', 0) >= now - 3600][:HOURLY_HOURS + 1]
+        if len(points) < 2:
+            return
 
-        # Row 2: Wind | Feels Like | Sunset
-        grid_y += row_h
-        wind_val = f"{curr['wind_cdir']} {int(curr['wind_spd'])}"
-        DrawString(draw, f"W:{wind_val}", FONT_STD_BOLD, VIOLET, grid_y).left(c1)
-        DrawString(draw, f"FL:{int(curr['app_temp'])}{temp_unit}", FONT_STD_BOLD, YELLOW, grid_y).left(c2)
-        DrawImage(img, images['sunset'], grid_y, size=14).left(c3)
-        DrawString(draw, sunset, FONT_STD_BOLD, MAIN_FONT_COLOR, grid_y).left(c3 + 18)
+        x0, x1 = z(22), SURFACE_WIDTH - z(14)
+        y0 = z(HOURLY_Y)
+        top, bot = z(HOURLY_Y + 26), z(HOURLY_Y + HOURLY_H - 16)
+        step = (x1 - x0) / (len(points) - 1)
+        bar_color = blend(BLUE, BACKGROUND, 0.45)
+
+        # Legend
+        draw.text((z(12), y0), "Next 12h", font=FONT_TINY, fill=MUTED_COLOR, anchor="lt")
+        lx = z(82)
+        draw.rectangle([lx, y0 + z(2), lx + z(8), y0 + z(10)], fill=bar_color)
+        draw.text((lx + z(12), y0), "rain %", font=FONT_TINY, fill=BLUE, anchor="lt")
+        lx += z(70)
+        draw.line([lx, y0 + z(6), lx + z(10), y0 + z(6)], fill=ORANGE, width=max(1, z(2)))
+        draw.text((lx + z(14), y0), "temp", font=FONT_TINY, fill=ORANGE, anchor="lt")
+
+        # Precipitation bars
+        for i, h in enumerate(points):
+            x = x0 + i * step
+            bh = (bot - top) * (h.get('pop') or 0) / 100
+            if bh > 0:
+                draw.rectangle([x - z(4), bot - bh, x + z(4), bot], fill=bar_color)
+
+        # Temperature line
+        temps = [h['temp'] for h in points]
+        tmin, tmax = min(temps) - 1, max(temps) + 1
+        pts = [(x0 + i * step, bot - (t - tmin) / (tmax - tmin) * (bot - top)) for i, t in enumerate(temps)]
+        draw.line(pts, fill=ORANGE, width=max(1, z(2)))
+        last = len(temps) - 1
+        for i in sorted({0, temps.index(min(temps)), temps.index(max(temps)), last}):
+            x, y = pts[i]
+            draw.ellipse([x - z(2), y - z(2), x + z(2), y + z(2)], fill=ORANGE)
+            draw.text((x, y - z(4)), f"{int(round(temps[i]))}°", font=FONT_TINY, fill=ORANGE, anchor="mb")
+
+        # Hour labels
+        for i in range(0, len(points), 3):
+            label = time.strftime('%H', time.localtime(points[i]['ts']))
+            draw.text((x0 + i * step, bot + z(3)), label, font=FONT_TINY, fill=MUTED_COLOR, anchor="mt")
 
     @staticmethod
     def _draw_forecast(draw: ImageDraw.Draw, img: Image.Image, daily: list) -> None:
-        """Draws the 3-day weather forecast."""
+        """Draws the multi-day weather forecast (tomorrow onwards)."""
         df_forecast = theme["DATE_FORMAT"]["FORECAST_DAY"]
-        for i in range(3):
-            d = daily[i+1]
+        days = daily[1:FORECAST_DAYS + 1]
+        if not days:
+            return
+        col_w = SURFACE_WIDTH / len(days)
+        icon_px = z(FORECAST_ICON_SIZE)
+        for i, d in enumerate(days):
+            cx = col_w * i + col_w / 2
             ts = convert_timestamp(time.mktime(time.strptime(d['datetime'], '%Y-%m-%d')), df_forecast)
-            min_max = f"{int(d['low_temp'])}|{int(d['high_temp'])}"
-            idx = [FORECAST_INDEX1, FORECAST_INDEX2, FORECAST_INDEX3][i]
-
-            DrawString(draw, ts, FONT_STD_BOLD, MAIN_FONT_COLOR, FORECAST_Y).center(FORECAST_SLICES, idx)
-            DrawImage(img, images.get(d['weather']['icon'], images['unknown']), FORECAST_Y + 18, size=FORECAST_ICON_SIZE).center(FORECAST_SLICES, idx)
-            DrawString(draw, min_max, FONT_STD_BOLD, ORANGE, FORECAST_Y + 18 + FORECAST_ICON_SIZE).center(FORECAST_SLICES, idx)
+            min_max = f"{int(round(d['low_temp']))}|{int(round(d['high_temp']))}"
+            draw.text((cx, z(FORECAST_Y)), ts, font=FONT_STD_BOLD, fill=MAIN_FONT_COLOR, anchor="mt")
+            paste_icon(img, d['weather']['icon'], cx - icon_px / 2, z(FORECAST_Y + 22), FORECAST_ICON_SIZE, shadow=True)
+            draw.text((cx, z(FORECAST_Y + 26) + icon_px), min_max, font=FONT_STD_BOLD, fill=ORANGE, anchor="mt")
 
     @staticmethod
     def _draw_lcd_control_panel(draw: ImageDraw.Draw) -> None:
         """Draws the LCD input selection interface."""
         DrawString(draw, "LCD Input Control", FONT_BIG_BOLD, MAIN_FONT_COLOR, HEADER_Y).center(1, 0)
         if State.SWITCHING_INPUT:
-            DrawString(draw, "Switching Input...", FONT_BIG_BOLD, YELLOW, 170).center(1, 0)
+            DrawString(draw, "Switching Input...", FONT_BIG_BOLD, ORANGE, 170).center(1, 0)
         else:
             btns = ["HDMI", "DP", "USB-C"]
             header_space, footer_space = 80, 80
             btn_h = (SURFACE_HEIGHT - header_space - footer_space) // len(btns)
             for i, txt in enumerate(btns):
                 y_t = header_space + (i * btn_h)
+                box = [20, y_t + 5, SURFACE_WIDTH - 20, y_t + btn_h - 5]
                 if State.HOVERED_BUTTON == i:
-                    draw.rectangle([20, y_t + 5, SURFACE_WIDTH - 20, y_t + btn_h - 5], fill=WHITE)
+                    draw.rounded_rectangle(box, radius=z(12), fill=ACCENT)
                 elif State.LAST_INPUT_INDEX == i:
-                    draw.rectangle([20, y_t + 5, SURFACE_WIDTH - 20, y_t + btn_h - 5], outline=ORANGE, width=3)
+                    draw.rounded_rectangle(box, radius=z(12), outline=ACCENT_TEXT, width=3)
 
-                text_color = BLACK if State.HOVERED_BUTTON == i else WHITE
+                text_color = WHITE if State.HOVERED_BUTTON == i else MAIN_FONT_COLOR
                 draw.text((SURFACE_WIDTH // 2, y_t + btn_h // 2), txt, font=FONT_HUGE_BOLD, fill=text_color, anchor="mm")
+
+        # Network info lives here (moved off the weather page footer)
+        draw.text((SURFACE_WIDTH / 2, z(STATUS_AXIS_Y - 22)), f"IP {extract_ip()}",
+                  font=FONT_SMALL, fill=MUTED_COLOR, anchor="mm")
 
     @staticmethod
     def _draw_calendar_panel(img: Image.Image) -> None:
@@ -1248,7 +1348,8 @@ class Update(object):
         year, month = shift_month(today.year, today.month, State.CAL_OFFSET)
         try:
             State.CALENDAR.render(img, year, month, today=today,
-                                  theme_bg=BACKGROUND, theme_text=MAIN_FONT_COLOR)
+                                  theme_bg=BACKGROUND, theme_text=MAIN_FONT_COLOR,
+                                  theme_muted=MUTED_COLOR)
         except Exception as e:
             logger.warning(f"Calendar rendering failed: {e}")
             DrawString(ImageDraw.Draw(img), "Calendar Unavailable", FONT_BIG_BOLD, RED, 100).center(1, 0)
@@ -1256,17 +1357,17 @@ class Update(object):
 
     @staticmethod
     def _draw_footer(draw: ImageDraw.Draw) -> None:
-        """Draws the footer status bar with page indicators and IP address."""
-        dot_y, dot_spacing, start_x = STATUS_AXIS_Y + 5, 15, 20
+        """Draws the footer: page indicator dots (status icons are drawn separately)."""
+        dot_y, dot_spacing, start_x = z(STATUS_AXIS_Y + 6), z(14), z(18)
+        r = z(3)
         for i in range(State.MAX_PANELS):
-            color = WHITE if i == State.CURRENT_PANEL else DARK_GRAY
-            draw.ellipse([start_x + i * dot_spacing - 3, dot_y - 3, start_x + i * dot_spacing + 3, dot_y + 3], fill=color)
-
-        DrawString(draw, extract_ip(), FONT_SMALL_BOLD, MAIN_FONT_COLOR, STATUS_AXIS_Y - 5).center(1, 0)
+            color = MAIN_FONT_COLOR if i == State.CURRENT_PANEL else INACTIVE_COLOR
+            cx = start_x + i * dot_spacing
+            draw.ellipse([cx - r, dot_y - r, cx + r, dot_y + r], fill=color)
 
         if config["DISPLAY"]["SHOW_API_STATS"]:
             calls = State.JSON_DATA.get('stats', {}).get('calls_remaining', 'N/A')
-            DrawString(draw, str(calls), FONT_SMALL_BOLD, BLUE, STATUS_AXIS_Y).left(10)
+            draw.text((SURFACE_WIDTH / 2, dot_y), str(calls), font=FONT_TINY, fill=MUTED_COLOR, anchor="mm")
 
     @staticmethod
     def create_surface() -> Image.Image:
@@ -1283,6 +1384,7 @@ class Update(object):
                 load_theme(new_theme)
             except (KeyError, IndexError, TypeError):
                 pass
+        update_accent()  # seasonal accent follows the month
 
         new_img = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
         draw = ImageDraw.Draw(new_img)
@@ -1298,19 +1400,13 @@ class Update(object):
                 curr, daily = State.JSON_DATA['current']['data'][0], State.JSON_DATA['daily']['data']
                 temp_unit = '°C' if METRIC else '°F'
 
-                # Header: City Only
-                DrawString(draw, curr['city_name'], FONT_STD_BOLD, GREEN, TITLE_Y).center(1, 0)
+                # Header: City (clock, date, moon and holiday hint live in the time layer)
+                draw.text((SURFACE_WIDTH / 2, z(TITLE_Y)), curr['city_name'], font=FONT_STD_BOLD,
+                          fill=ACCENT_TEXT, anchor="mm")
 
-                # Hero Area
                 Update._draw_hero_area(draw, new_img, curr, temp_unit)
-
-                # Stats Grid
                 Update._draw_stats_grid(draw, new_img, curr, daily, temp_unit)
-
-                # Moon Phase
-                draw_moon_layer(new_img, MOON_Y, MOONICON_SIZE)
-
-                # Forecast
+                Update._draw_hourly(draw, State.JSON_DATA.get('hourly', {}).get('data', []))
                 Update._draw_forecast(draw, new_img, daily)
 
             except Exception as e:
@@ -1351,45 +1447,11 @@ class Update(object):
         # First-time fetch synchronously to ensure we have data immediately
         Update.initialize_hardware()
         try:
-            # 1. OWM Current
-            owm_key = config.get('OPENWEATHERMAP_API_KEY')
-            owm_data = None
-            if owm_key and owm_key != "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx":
-                owm_url = "https://api.openweathermap.org/data/2.5/weather"
-                owm_params = {
-                    "lat": config['LATITUDE'],
-                    "lon": config['LONGITUDE'],
-                    "appid": owm_key,
-                    "units": "metric" if METRIC else "imperial"
-                }
-                logger.info('Initial synchronous fetch from OWM')
-                owm_res = requests.get(owm_url, params=owm_params, timeout=10)
-                if owm_res.status_code == 200:
-                    owm_data = owm_res.json()
-
-            # 2. Open-Meteo Forecast
-            om_url = "https://api.open-meteo.com/v1/forecast"
-            om_params = {
-                "latitude": config['LATITUDE'],
-                "longitude": config['LONGITUDE'],
-                "current": "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m",
-                "daily": "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max,precipitation_sum,snowfall_sum",
-                "timezone": "auto",
-                "models": config.get('OPEN_METEO_MODELS', 'best_match'),
-                "wind_speed_unit": "kmh" if METRIC else "mph",
-                "precipitation_unit": "mm",
-                "temperature_unit": "celsius" if METRIC else "fahrenheit"
-            }
-
-            logger.info(f'Initial synchronous fetch from: {om_url}')
-            om_res = requests.get(om_url, params=om_params, headers=HEADERS, timeout=10)
-            om_data = om_res.json()
-
-            if "error" not in om_data:
-                transformed = Update.transform_hybrid_data(om_data, owm_data)
-                with open(LOG_PATH + 'latest_weather.json', 'w+') as outputfile:
-                    json.dump(transformed, outputfile, indent=2, sort_keys=True)
-                logger.info('Initial hybrid json file saved')
+            logger.info('Initial synchronous weather fetch')
+            transformed = Update.fetch_hybrid_data()
+            with open(LOG_PATH + 'latest_weather.json', 'w+') as outputfile:
+                json.dump(transformed, outputfile, indent=2, sort_keys=True)
+            logger.info('Initial hybrid json file saved')
         except Exception as e:
             logger.warning(f"Initial hybrid fetch failed: {e}")
 
@@ -1421,35 +1483,71 @@ def draw_grid(img):
         for y in range(0, SURFACE_HEIGHT, blockSize):
             draw.rectangle([x, y, x + blockSize, y + blockSize], outline=WHITE)
 
+def holiday_hint(today: datetime.date) -> str:
+    """Short text for the upcoming/ongoing holiday, or '' if none soon."""
+    days = int(config.get('CALENDAR', {}).get('UPCOMING_DAYS', 30))
+    if days <= 0 or not State.CALENDAR:
+        return ""
+    try:
+        nxt = State.CALENDAR.next_holiday(today, days)
+    except Exception as e:
+        logger.warning(f"Holiday lookup failed: {e}")
+        return ""
+    if not nxt:
+        return ""
+    start, end, label = nxt
+    if start <= today <= end:
+        return f"Today · {label}"
+    delta = (start - today).days
+    when = "tomorrow" if delta == 1 else f"in {delta} days"
+    return f"{start.month}/{start.day} {label} · {when}"
+
+
+def fit_text(draw, text, font, max_w):
+    if draw.textlength(text, font=font) <= max_w:
+        return text
+    while text and draw.textlength(text + "…", font=font) > max_w:
+        text = text[:-1]
+    return text + "…"
+
+
 def draw_time_layer() -> bool:
     timestamp = time.time()
 
     date_day_string = convert_timestamp(timestamp, theme["DATE_FORMAT"]["DATE"])
     date_time_string = convert_timestamp(timestamp, theme["DATE_FORMAT"]["TIME"])
 
-    if date_day_string == State.LAST_DATE_STR and date_time_string == State.LAST_TIME_STR:
+    # Also redraw when the theme (colours/fonts) changes
+    key = (date_day_string, date_time_string, last_theme)
+    if key == (State.LAST_DATE_STR, State.LAST_TIME_STR, State.LAST_TIME_THEME):
         return False
 
     State.LAST_DATE_STR = date_day_string
     State.LAST_TIME_STR = date_time_string
-
-    logger.debug(f'Day: {date_day_string}')
-    logger.debug(f'Time: {date_time_string}')
+    State.LAST_TIME_THEME = last_theme
 
     State.TIME_SURF.paste((0, 0, 0, 0), [0, 0, SURFACE_WIDTH, SURFACE_HEIGHT])
     draw = ImageDraw.Draw(State.TIME_SURF)
+    cx = SURFACE_WIDTH / 2
 
+    # Clock
+    draw.text((cx, z(CLOCK_Y)), date_time_string, font=CLOCK_FONT, fill=MAIN_FONT_COLOR, anchor="mm")
 
-    if PORTRAIT_MODE:
-        CLOCK_STR_AXIS_Y = HEADER_Y
-        DrawString(draw, date_time_string, CLOCK_FONT, MAIN_FONT_COLOR, CLOCK_STR_AXIS_Y).center(1, 0)
-        DATE_STR_AXIS_Y = SUBHEADER_Y
-        DrawString(draw, date_day_string, DATE_FONT, MAIN_FONT_COLOR, DATE_STR_AXIS_Y).center(1, 0)
-    else:
-        CLOCK_STR_AXIS_Y = HEADER_Y
-        DrawString(draw, date_time_string, CLOCK_FONT, MAIN_FONT_COLOR, CLOCK_STR_AXIS_Y).center(1, 0)
-        DATE_STR_AXIS_Y = TITLE_Y
-        DrawString(draw, date_day_string, FONT_STD, MAIN_FONT_COLOR, DATE_STR_AXIS_Y).center(1, 0)
+    # Date with a small moon-phase icon on its right
+    draw.text((cx, z(DATE_Y)), date_day_string, font=DATE_FONT, fill=MAIN_FONT_COLOR, anchor="mm")
+    moon_img, moon_name = get_moon_image(z(MOONICON_SIZE))
+    date_w = draw.textlength(date_day_string, font=DATE_FONT)
+    State.TIME_SURF.paste(moon_img, (int(cx + date_w / 2 + z(10)), int(z(DATE_Y) - moon_img.height / 2)), moon_img)
+
+    # Upcoming holiday hint (shared with the calendar panel)
+    hint = holiday_hint(datetime.date.today())
+    if hint:
+        hint = fit_text(draw, hint, FONT_TINY, SURFACE_WIDTH - z(40))
+        tw = draw.textlength(hint, font=FONT_TINY)
+        x0, r = cx - (tw + z(12)) / 2, z(3)
+        y = z(HOLIDAY_Y)
+        draw.ellipse([x0, y - r, x0 + 2 * r, y + r], fill=ACCENT_TEXT)
+        draw.text((x0 + z(12), y), hint, font=FONT_TINY, fill=ACCENT_TEXT, anchor="lm")
 
     return True
 
@@ -1470,72 +1568,46 @@ MOON_PHASE = [
 ]
 
 
-def draw_moon_layer(img, y, size):
+def get_moon_image(size):
+    """Returns (RGBA image of the current moon phase, phase name). Cached."""
     global LAST_MOON_AGE, LAST_MOON_IMG, LAST_MOON_THEME
-    _size = 1000
-    # Porting from @gavin-ridgway 's change
-    timestamp = time.time()
-
+    _size = 400
     # Calculate moon 'age' from: https://minkukel.com/en/various/calculating-moon-phase/
-    total_secs = timestamp - NEW_2000
-    current_secs = total_secs % LUNARSECS
-    current_frac = current_secs / LUNARSECS
-    moon_age = current_frac * LUNARDAYS
+    current_secs = (time.time() - NEW_2000) % LUNARSECS
+    moon_age = current_secs / LUNARSECS * LUNARDAYS
 
     # Use lookup - New/Full/First-Last Quarter are allowed 1 day of the lunar cycle each
     moon_string = ""
-    for p in range(len(MOON_PHASE)):
-        if (moon_age >= MOON_PHASE[p][1]) and (moon_age <= MOON_PHASE[p][2]):
-            moon_string = MOON_PHASE[p][0]
+    for name, lo, hi in MOON_PHASE:
+        if lo <= moon_age <= hi:
+            moon_string = name
 
-    if abs(moon_age - LAST_MOON_AGE) < 0.02 and LAST_MOON_THEME == last_theme and LAST_MOON_IMG:
-        image = LAST_MOON_IMG
-    else:
-        image = Image.new("RGBA", (_size + 2, _size + 2))
-        draw_moon = ImageDraw.Draw(image)
+    cache_ok = (abs(moon_age - LAST_MOON_AGE) < 0.02 and LAST_MOON_THEME == (last_theme, size)
+                and LAST_MOON_IMG is not None)
+    if cache_ok:
+        return LAST_MOON_IMG, moon_string
 
-        radius = int(_size / 2)
+    image = Image.new("RGBA", (_size + 2, _size + 2))
+    draw_moon = ImageDraw.Draw(image)
+    radius = int(_size / 2)
+    lit = MAIN_FONT_COLOR if is_dark(BACKGROUND) else (255, 255, 255)
+    dark_side = blend(MAIN_FONT_COLOR, BACKGROUND, 0.75)
 
-        # draw full moon
-        draw_moon.ellipse([(1, 1), (_size, _size)], fill=WHITE)
+    draw_moon.ellipse([(1, 1), (_size, _size)], fill=lit, outline=dark_side, width=12)
+    theta = moon_age / (LUNARDAYS / 2) * math.pi
+    for _y in range(-radius, radius, 1):
+        alpha = math.acos(_y / radius)
+        x = radius * math.sin(alpha)
+        length = radius * math.cos(theta) * math.sin(alpha)
+        if moon_age < (LUNARDAYS / 2):
+            start, end = (radius - x, radius + _y), (radius + length, radius + _y)
+        else:
+            start, end = (radius - length, radius + _y), (radius + x, radius + _y)
+        draw_moon.line((start, end), fill=dark_side)
 
-        # draw dark side of the moon
-        theta = moon_age / (LUNARDAYS / 2) * math.pi
-        sum_x = sum_length = 0
-
-        for _y in range(-radius, radius, 1):
-            alpha = math.acos(_y / radius)
-            x = radius * math.sin(alpha)
-            length = radius * math.cos(theta) * math.sin(alpha)
-
-            if moon_age < (LUNARDAYS / 2):
-                start = (radius - x, radius + _y)
-                end = (radius + length, radius + _y)
-            else:
-                start = (radius - length, radius + _y)
-                end = (radius + x, radius + _y)
-
-            draw_moon.line((start, end), fill=DARK_GRAY)
-
-            sum_x += 2 * x
-            sum_length += end[0] - start[0]
-
-        logger.debug(f'moon phase age: {moon_age} percentage: {round(100 - (sum_length / sum_x) * 100, 1)}')
-        image = image.resize((size, size), Image.LANCZOS if AA else Image.BILINEAR)
-        LAST_MOON_AGE = moon_age
-        LAST_MOON_IMG = image
-        LAST_MOON_THEME = last_theme
-
-    draw = ImageDraw.Draw(img)
-    MoonString = DrawString(draw, moon_string, FONT_SMALL, MAIN_FONT_COLOR, y + size)
-    if PORTRAIT_MODE:
-        x = centered(size)
-        MoonString.center(3,1)
-    else:
-        x = align_right(size)
-        MoonString.right()
-
-    img.paste(image, (int(x), int(y)), image)
+    image = image.resize((size, size), Image.LANCZOS)
+    LAST_MOON_AGE, LAST_MOON_IMG, LAST_MOON_THEME = moon_age, image, (last_theme, size)
+    return image, moon_string
 
 
 def draw_wind_layer(img, angle, y):
@@ -1585,7 +1657,7 @@ def draw_status(img, ind, color, part):
 
 def draw_fps() -> None:
     draw = ImageDraw.Draw(State.DYNAMIC_SURF)
-    DrawString(draw, str(int(clock.get_fps())), FONT_SMALL_BOLD, RED, STATUS_AXIS_Y).left(40)
+    draw.text((z(70), z(STATUS_AXIS_Y + 6)), f"{int(clock.get_fps())} fps", font=FONT_TINY, fill=MUTED_COLOR, anchor="lm")
 
 
 # ToDo: make this useful for touch events
@@ -1658,7 +1730,7 @@ def loop() -> None:
             draw_fps()
             dynamic_changed = True
 
-        if ANIMATION and State.PARTICLES and State.CURRENT_PANEL != State.PANEL_CALENDAR:
+        if ANIMATION and State.PARTICLES and State.CURRENT_PANEL == State.PANEL_WEATHER:
             State.PARTICLES.move(State.DYNAMIC_SURF, State.PARTICLE_LIST)
             dynamic_changed = True
 
@@ -1816,7 +1888,7 @@ if __name__ == '__main__':
 
     try:
 
-        if ANIMATION:
+        if ANIMATION and config['DISPLAY'].get('PRECIP_ANIMATION', False):
             State.PARTICLES = Particles()
             State.PARTICLE_LIST = State.PARTICLES.create_particle_list()
 
