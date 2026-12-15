@@ -190,8 +190,9 @@ WeatherPiTFT will write a json file to your Pi after updating the weather data f
 
 this process will reduce writing to your sd card, cause we're writing it only to RAM.
 
-ramdisk will only be used in production mode. means you have set your `"ENV"` to `"Pi"` 
-which is default when you followed this guide.
+ramdisk will only be used in production mode (`Pi`). The mode is detected automatically:
+on Raspberry Pi hardware (`/proc/device-tree/model`) it runs as `Pi`, elsewhere as `Sim` (desktop window).
+You can still force a mode with an optional `"ENV": "Pi" | "Sim" | "DEV"` in `config.json`.
 
 you may also consider using great tooling for writing all logs to ram from @azlux: [log2ram](https://github.com/azlux/log2ram)
 

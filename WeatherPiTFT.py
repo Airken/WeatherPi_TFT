@@ -80,7 +80,6 @@ if not logger.handlers:
     logger.addHandler(ch)
 
 # --- 3. Configuration & Theme Loading ---
-# --- 3. Configuration & Theme Loading ---
 try:
     config_data = open(PATH + 'config.json').read()
     config = json.loads(config_data)
@@ -89,6 +88,22 @@ except FileNotFoundError:
     logger.warning("config.json not found, trying my.config")
     config_data = open(PATH + 'my.config').read()
     config = json.loads(config_data)
+
+
+def detect_env() -> str:
+    """'Pi' when running on Raspberry Pi hardware, otherwise 'Sim' (desktop window)."""
+    try:
+        with open('/proc/device-tree/model') as f:
+            if 'Raspberry Pi' in f.read():
+                return 'Pi'
+    except OSError:
+        pass
+    return 'Sim'
+
+
+# ENV is auto-detected; an explicit "ENV" in config is only an override (e.g. "DEV")
+if config.get('ENV') in (None, '', 'auto'):
+    config['ENV'] = detect_env()
 
 # Global theme references
 theme = None
