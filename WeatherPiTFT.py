@@ -925,7 +925,7 @@ STATS_ROW_H = 30
 HOURLY_Y = 300        # top of the 12h chart
 HOURLY_H = 72
 HOURLY_HOURS = 12
-FORECAST_Y = 374      # top of the forecast day labels
+FORECAST_Y = 372      # top of the forecast day labels
 FORECAST_DAYS = 4
 STATUS_AXIS_Y = 460
 SUBHEADER_Y = 95      # landscape fallback
@@ -1328,8 +1328,8 @@ class Update(object):
             ts = convert_timestamp(time.mktime(time.strptime(d['datetime'], '%Y-%m-%d')), df_forecast)
             min_max = f"{int(round(d['low_temp']))}|{int(round(d['high_temp']))}"
             draw.text((cx, z(FORECAST_Y)), ts, font=FONT_STD_BOLD, fill=MAIN_FONT_COLOR, anchor="mt")
-            paste_icon(img, d['weather']['icon'], cx - icon_px / 2, z(FORECAST_Y + 22), FORECAST_ICON_SIZE, shadow=True)
-            draw.text((cx, z(FORECAST_Y + 26) + icon_px), min_max, font=FONT_STD_BOLD, fill=ORANGE, anchor="mt")
+            paste_icon(img, d['weather']['icon'], cx - icon_px / 2, z(FORECAST_Y + 21), FORECAST_ICON_SIZE, shadow=True)
+            draw.text((cx, z(FORECAST_Y + 22) + icon_px), min_max, font=FONT_STD_BOLD, fill=ORANGE, anchor="mt")
 
     @staticmethod
     def _draw_lcd_control_panel(draw: ImageDraw.Draw) -> None:
@@ -1352,9 +1352,6 @@ class Update(object):
                 text_color = WHITE if State.HOVERED_BUTTON == i else MAIN_FONT_COLOR
                 draw.text((SURFACE_WIDTH // 2, y_t + btn_h // 2), txt, font=FONT_HUGE_BOLD, fill=text_color, anchor="mm")
 
-        # Network info lives here (moved off the weather page footer)
-        draw.text((SURFACE_WIDTH / 2, z(STATUS_AXIS_Y - 22)), f"IP {extract_ip()}",
-                  font=FONT_SMALL, fill=MUTED_COLOR, anchor="mm")
 
     @staticmethod
     def _draw_calendar_panel(img: Image.Image) -> None:
@@ -1372,7 +1369,7 @@ class Update(object):
 
     @staticmethod
     def _draw_footer(draw: ImageDraw.Draw) -> None:
-        """Draws the footer: page indicator dots (status icons are drawn separately)."""
+        """Draws the footer: page dots, IP address (small, centered); status icons are drawn separately."""
         dot_y, dot_spacing, start_x = z(STATUS_AXIS_Y + 6), z(14), z(18)
         r = z(3)
         for i in range(State.MAX_PANELS):
@@ -1380,9 +1377,11 @@ class Update(object):
             cx = start_x + i * dot_spacing
             draw.ellipse([cx - r, dot_y - r, cx + r, dot_y + r], fill=color)
 
+        draw.text((SURFACE_WIDTH / 2, dot_y), extract_ip(), font=FONT_TINY, fill=MUTED_COLOR, anchor="mm")
+
         if config["DISPLAY"]["SHOW_API_STATS"]:
             calls = State.JSON_DATA.get('stats', {}).get('calls_remaining', 'N/A')
-            draw.text((SURFACE_WIDTH / 2, dot_y), str(calls), font=FONT_TINY, fill=MUTED_COLOR, anchor="mm")
+            draw.text((SURFACE_WIDTH - z(68), dot_y), str(calls), font=FONT_TINY, fill=MUTED_COLOR, anchor="rm")
 
     @staticmethod
     def create_surface() -> Image.Image:
