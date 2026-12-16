@@ -1,0 +1,23 @@
+[Unit]
+Description=WeatherPi TFT dashboard
+Documentation=https://github.com/Airken/WeatherPi_TFT
+After=network-online.target local-fs.target
+Wants=network-online.target
+# weather JSON / screenshots live on the ramdisk in Pi mode
+RequiresMountsFor=/mnt/ramdisk
+
+[Service]
+Type=simple
+# root: framebuffer, PWM backlight, touch input and ddcutil need it
+User=root
+# Adjust these two paths to your install (venv python + repo)
+WorkingDirectory=/home/ai/WeatherPi_TFT
+ExecStart=/home/ai/env/bin/python /home/ai/WeatherPi_TFT/WeatherPiTFT.py
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=5
+# give the app time to blank the display on stop
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

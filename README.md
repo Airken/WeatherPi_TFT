@@ -391,14 +391,33 @@ set your theme file [darcula.theme, light.theme or example.theme] in `config.jso
 
 ### setup the services
 
-sadly pygame doesn't like to work well with systemd... so it has to run as init.d service. 
-maybe someone can help to solve this one time.
+the display runs as a **systemd** service (pygame uses the dummy video driver and the
+frame is pushed to the framebuffer via luma, so systemd works fine). Adjust the paths in
+`weatherpi.service` (venv python + repo) first:
 
 ```bash
-cd
-cd WeatherPi_TFT
-sudo cp WeatherPiTFT.sh /etc/init.d/WeatherPiTFT
-sudo cp PiButtons.sh /etc/init.d/PiButtons
+cd ~/WeatherPi_TFT
+sudo cp weatherpi.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now weatherpi     # start now and on every boot
+journalctl -u weatherpi -f                # logs
+sudo systemctl restart weatherpi          # after updating the code
+```
+
+the service restarts the app automatically if it crashes (`Restart=always`).
+(the old init.d scripts `WeatherPiTFT.sh` / `PiButtons.sh` are still in the repo.)
+
+### deploy from a development machine
+
+push the code straight to the Pi with git (no patches, no GitHub round trip):
+
+```bash
+# one-time setup
+git remote add pi <user>@<pi-ip>:WeatherPi_TFT
+ssh <user>@<pi-ip> 'git -C WeatherPi_TFT config receive.denyCurrentBranch updateInstead'
+
+# every deploy: pushes the current branch and restarts the service
+scripts/deploy_pi.sh
 ```
 
 ### run python with root privileges
