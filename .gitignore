@@ -93,3 +93,7 @@ ENV/
 /logs/latest_weather.json
 /default.theme
 /docs/
+
+# Local configuration (contains API keys)
+/my.config
+/my.theme
