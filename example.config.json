@@ -54,5 +54,8 @@
     "END": "07:00",
     "BRIGHTNESS": 5,
     "WAKE_SECONDS": 30
+  },
+  "LAYOUT": {
+    "CITY": "hero_below"
   }
 }

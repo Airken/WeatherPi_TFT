@@ -971,10 +971,32 @@ HOLIDAY_Y = 131       # upcoming holiday hint (center line)
 HERO_Y = 146          # top of the hero icon
 STATS_Y = 256         # first stats row (center line)
 STATS_ROW_H = 30
-HOURLY_Y = 300        # top of the 12h chart
-HOURLY_H = 72
 HOURLY_HOURS = 12
-FORECAST_Y = 372      # top of the forecast day labels
+FORECAST_Y = 374      # top of the forecast day labels (fixed: must end above the footer)
+
+# Where to show the city:
+#   "normal" own line (full size)        "small" own tiny line (header moves up 10px)
+#   "hero"   under the weather description   "date" appended to the date line
+#   "hero_above" / "hero_below"  replaces the description, above / below the temperature
+#   "hide"   not shown        (all but normal/small move the header up 18px)
+CITY_MODE = str(config.get('LAYOUT', {}).get('CITY', 'hero_below')).lower()
+_HEADER_SHIFT = {'normal': 0, 'small': -10, 'hide': -18, 'hero': -18, 'date': -18,
+                 'hero_above': -18, 'hero_below': -18}.get(CITY_MODE, 0)
+if CITY_MODE == 'small':
+    TITLE_Y = 9
+# The stats grid moves up less than the header: part of the freed space goes to the
+# gap above it, so the stats sit closer to the chart instead of leaving a hole there.
+_STATS_SHIFT = {'normal': 0, 'small': -6, 'hide': -8, 'hero': -4, 'date': -8,
+                'hero_above': -8, 'hero_below': -8}.get(CITY_MODE, 0)
+CLOCK_Y += _HEADER_SHIFT
+DATE_Y += _HEADER_SHIFT
+HOLIDAY_Y += _HEADER_SHIFT
+HERO_Y += _HEADER_SHIFT
+STATS_Y += _STATS_SHIFT
+
+# 12h chart fills the space between the stats grid and the forecast
+HOURLY_Y = STATS_Y + STATS_ROW_H + 10          # top of the chart area (temp labels sit at the top)
+HOURLY_H = FORECAST_Y - 4 - HOURLY_Y            # incl. the hour labels at the bottom
 FORECAST_DAYS = 4
 STATUS_AXIS_Y = 460
 SUBHEADER_Y = 95      # landscape fallback
@@ -1453,6 +1475,14 @@ def holiday_hint(today: datetime.date) -> str:
     return f"{start.month}/{start.day} {label} · {when}"
 
 
+def city_name() -> str:
+    """City of the current weather data (OWM name), falling back to CITY_NAME in config."""
+    try:
+        return State.JSON_DATA['current']['data'][0]['city_name']
+    except (KeyError, IndexError, TypeError):
+        return config.get('CITY_NAME', '')
+
+
 def fit_text(draw, text, font, max_w):
     if draw.textlength(text, font=font) <= max_w:
         return text
@@ -1466,6 +1496,10 @@ def draw_time_layer() -> bool:
 
     date_day_string = convert_timestamp(timestamp, theme["DATE_FORMAT"]["DATE"])
     date_time_string = convert_timestamp(timestamp, theme["DATE_FORMAT"]["TIME"])
+    if CITY_MODE == 'date':
+        # Short date + city, e.g. "Wed, Dec 16 · New Taipei City"
+        short_fmt = theme["DATE_FORMAT"].get("DATE_SHORT", "%a, %b %d")
+        date_day_string = f"{convert_timestamp(timestamp, short_fmt)} · {city_name()}"
 
     # Also redraw when the theme (colours/fonts) changes
     key = (date_day_string, date_time_string, last_theme)
@@ -1483,11 +1517,15 @@ def draw_time_layer() -> bool:
     # Clock
     draw.text((cx, z(CLOCK_Y)), date_time_string, font=CLOCK_FONT, fill=MAIN_FONT_COLOR, anchor="mm")
 
-    # Date with a small moon-phase icon on its right
-    draw.text((cx, z(DATE_Y)), date_day_string, font=DATE_FONT, fill=MAIN_FONT_COLOR, anchor="mm")
+    # Date with a small moon-phase icon on its right (centered as a group)
     moon_img, moon_name = get_moon_image(z(MOONICON_SIZE))
-    date_w = draw.textlength(date_day_string, font=DATE_FONT)
-    State.TIME_SURF.paste(moon_img, (int(cx + date_w / 2 + z(10)), int(z(DATE_Y) - moon_img.height / 2)), moon_img)
+    moon_gap = z(8)
+    max_text_w = SURFACE_WIDTH - z(16) - moon_gap - moon_img.width
+    date_str = fit_text(draw, date_day_string, DATE_FONT, max_text_w)
+    date_w = draw.textlength(date_str, font=DATE_FONT)
+    x0 = cx - (date_w + moon_gap + moon_img.width) / 2
+    draw.text((x0, z(DATE_Y)), date_str, font=DATE_FONT, fill=MAIN_FONT_COLOR, anchor="lm")
+    State.TIME_SURF.paste(moon_img, (int(x0 + date_w + moon_gap), int(z(DATE_Y) - moon_img.height / 2)), moon_img)
 
     # Upcoming holiday hint (shared with the calendar panel)
     hint = holiday_hint(datetime.date.today())

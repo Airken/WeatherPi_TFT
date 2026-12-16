@@ -302,6 +302,20 @@ WeatherPiTFT now uses [Open-Meteo](https://open-meteo.com/), which is free for n
 * the `UPDATE` timer defines how often the API will be called in seconds.
 * `RELOAD` defines who often the information on the display will be updated 
 
+#### layout
+```
+  "LAYOUT": {
+    "CITY": "hero_below"
+  },
+```
+* where the city is shown on the weather page:
+  * `"hero_below"` (default): replaces the weather description, below the temperature (the icon shows the condition)
+  * `"hero_above"`: replaces the description, above the temperature
+  * `"hero"`: small extra line under the description
+  * `"date"`: appended to a short date line (`DATE_FORMAT.DATE_SHORT`, default `"%a, %b %d"`)
+  * `"small"`: own tiny line at the top, `"normal"`: own full-size line, `"hide"`: not shown
+* the 12h chart has no legend: min/max temperatures are labelled, sunrise/sunset are marked on the time axis when they fall within the next 12 hours
+
 #### night mode
 ```
   "NIGHT_MODE": {
