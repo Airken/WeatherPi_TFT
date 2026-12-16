@@ -970,9 +970,8 @@ DATE_Y = 112          # date (center line)
 HOLIDAY_Y = 131       # upcoming holiday hint (center line)
 HERO_Y = 146          # top of the hero icon
 STATS_Y = 256         # first stats row (center line)
-STATS_ROW_H = 30
+STATS_ROW_H = 26
 HOURLY_HOURS = 12
-FORECAST_Y = 374      # top of the forecast day labels (fixed: must end above the footer)
 
 # Where to show the city:
 #   "normal" own line (full size)        "small" own tiny line (header moves up 10px)
@@ -984,19 +983,22 @@ _HEADER_SHIFT = {'normal': 0, 'small': -10, 'hide': -18, 'hero': -18, 'date': -1
                  'hero_above': -18, 'hero_below': -18}.get(CITY_MODE, 0)
 if CITY_MODE == 'small':
     TITLE_Y = 9
-# The stats grid moves up less than the header: part of the freed space goes to the
-# gap above it, so the stats sit closer to the chart instead of leaving a hole there.
-_STATS_SHIFT = {'normal': 0, 'small': -6, 'hide': -8, 'hero': -4, 'date': -8,
-                'hero_above': -8, 'hero_below': -8}.get(CITY_MODE, 0)
 CLOCK_Y += _HEADER_SHIFT
 DATE_Y += _HEADER_SHIFT
 HOLIDAY_Y += _HEADER_SHIFT
 HERO_Y += _HEADER_SHIFT
-STATS_Y += _STATS_SHIFT
 
-# 12h chart fills the space between the stats grid and the forecast
-HOURLY_Y = STATS_Y + STATS_ROW_H + 10          # top of the chart area (temp labels sit at the top)
-HOURLY_H = FORECAST_Y - 4 - HOURLY_Y            # incl. the hour labels at the bottom
+# Everything below the hero is stacked with fixed gaps so the blocks stay together
+# (reference px): hero -> stats -> 12h chart -> forecast, and the forecast must end
+# above the footer. If space runs short (e.g. CITY "normal"), the chart shrinks.
+FORECAST_ICON_SIZE = 46
+FORECAST_BLOCK_H = 22 + FORECAST_ICON_SIZE + 20   # day label + icon + min|max
+FORECAST_END_MAX = 452                            # footer text starts below this
+STATS_Y = HERO_Y + 107                            # first stats row (center line), ~14px under the hero text
+HOURLY_Y = STATS_Y + STATS_ROW_H + 18             # top of the chart area (temp labels sit at the top)
+HOURLY_H_MAX = 72                                 # incl. the hour labels at the bottom
+FORECAST_Y = min(HOURLY_Y + HOURLY_H_MAX + 10, FORECAST_END_MAX - FORECAST_BLOCK_H)
+HOURLY_H = FORECAST_Y - 10 - HOURLY_Y
 FORECAST_DAYS = 4
 STATUS_AXIS_Y = 460
 SUBHEADER_Y = 95      # landscape fallback
@@ -1005,7 +1007,6 @@ HEADER_Y = 25         # LCD panel title
 # Component Sizes
 HERO_ICON_SIZE = 86
 STATS_ICON_SIZE = 16
-FORECAST_ICON_SIZE = 40
 MOONICON_SIZE = 14
 
 def align_right(size):

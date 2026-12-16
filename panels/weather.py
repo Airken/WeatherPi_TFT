@@ -125,10 +125,10 @@ class WeatherPanel(Panel):
         c1, c2, c3 = 12, 118, 222
         y1, y2 = a.STATS_Y, a.STATS_Y + a.STATS_ROW_H
 
-        # Row 1: Humidity | Rain probability | Air quality
-        self._draw_stat(draw, img, c1, y1, 'humidity', f"{int(curr['rh'])}%", a.BLUE)
-        pop_icon = 'precipsnow' if a.State.PRECIP_TYPE == a.config['LOCALE']['SNOW_STR'] else 'preciprain'
-        rain_right = self._draw_stat(draw, img, c2, y1, pop_icon, f"{daily[0]['pop']}%", a.BLUE, icon_fill=a.BLUE)
+        # Row 1: Humidity | Rain probability (next 12h) | Air quality
+        blue = lambda v: a.BLUE
+        self._draw_level(draw, c1, y1, "Hum", curr.get('rh'), blue, suffix="%")
+        rain_right = self._draw_level(draw, c2, y1, "Rain", self._rain_chance(daily), blue, suffix="%")
         air = a.State.JSON_DATA.get('air', {})
         self._draw_level(draw, c3, y1, "AQI", air.get('aqi'), a.aqi_color)
 
@@ -156,16 +156,29 @@ class WeatherPanel(Panel):
                   f"{int(round(curr['app_temp']))}°", font=a.FONT_STD_BOLD, fill=a.ORANGE, anchor="lm")
         self._draw_level(draw, c3, y2, "UV", daily[0].get('uv_max'), a.uv_color)
 
-    def _draw_level(self, draw, x, y, label, value, color_fn) -> None:
-        """'LABEL value' cell where the value is coloured by its severity level."""
+    def _draw_level(self, draw, x, y, label, value, color_fn, suffix="") -> float:
+        """'LABEL value' cell; the value is coloured by color_fn(value). Returns the right edge."""
         a = self.app
         draw.text((a.z(x), a.z(y)), label, font=a.FONT_TINY, fill=a.MUTED_COLOR, anchor="lm")
         vx = a.z(x) + draw.textlength(label + " ", font=a.FONT_TINY)
         if value is None:
-            draw.text((vx, a.z(y)), "--", font=a.FONT_STD_BOLD, fill=a.MUTED_COLOR, anchor="lm")
-            return
-        v = int(round(value))
-        draw.text((vx, a.z(y)), str(v), font=a.FONT_STD_BOLD, fill=color_fn(v), anchor="lm")
+            text, color = "--", a.MUTED_COLOR
+        else:
+            v = int(round(value))
+            text, color = f"{v}{suffix}", color_fn(v)
+        draw.text((vx, a.z(y)), text, font=a.FONT_STD_BOLD, fill=color, anchor="lm")
+        return vx + draw.textlength(text, font=a.FONT_STD_BOLD)
+
+    def _rain_chance(self, daily):
+        """Highest precipitation probability in the next 12h (same window as the chart)."""
+        a = self.app
+        now = a.time.time()
+        hourly = a.State.JSON_DATA.get('hourly', {}).get('data', [])
+        pops = [h.get('pop') for h in hourly if h.get('ts', 0) >= now - 3600][:a.HOURLY_HOURS + 1]
+        pops = [p for p in pops if p is not None]
+        if pops:
+            return max(pops)
+        return daily[0].get('pop') if daily else None  # fallback: today's max
 
     def _draw_hourly(self, draw, img, hourly: list, daily: list) -> None:
         """
