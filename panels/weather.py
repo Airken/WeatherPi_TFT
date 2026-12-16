@@ -138,8 +138,19 @@ class WeatherPanel(Panel):
 
         # Row 2: Wind | Feels like | UV index (today's max)
         speed_unit = 'km/h' if a.METRIC else 'mph'
-        self._draw_stat(draw, img, c1, y2, 'arrow', f"{curr['wind_cdir']} {int(round(curr['wind_spd']))}",
-                        unit=speed_unit, icon_fill=a.MUTED_COLOR, angle=a.wind_arrow_angle(curr['wind_cdir']))
+        speed = str(int(round(curr['wind_spd'])))
+        cdir = curr['wind_cdir']
+        # Fit the wind cell into its column: drop the unit, then the cardinal text
+        # (the arrow already shows the direction), e.g. "ESE 24 km/h" -> "ESE 24" -> "24".
+        max_w = a.z(c2 - c1 - 8) - a.z(a.STATS_ICON_SIZE + 6)
+        unit_w = a.z(2) + draw.textlength(speed_unit, font=a.FONT_TINY)
+        value, unit = f"{cdir} {speed}", speed_unit
+        if draw.textlength(value, font=a.FONT_STD_BOLD) + unit_w > max_w:
+            unit = None
+            if draw.textlength(value, font=a.FONT_STD_BOLD) > max_w:
+                value = speed
+        self._draw_stat(draw, img, c1, y2, 'arrow', value, unit=unit, icon_fill=a.MUTED_COLOR,
+                        angle=a.wind_arrow_angle(cdir))
         draw.text((a.z(c2), a.z(y2)), "Feels", font=a.FONT_TINY, fill=a.MUTED_COLOR, anchor="lm")
         draw.text((a.z(c2) + draw.textlength("Feels ", font=a.FONT_TINY), a.z(y2)),
                   f"{int(round(curr['app_temp']))}°", font=a.FONT_STD_BOLD, fill=a.ORANGE, anchor="lm")
