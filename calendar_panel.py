@@ -201,15 +201,72 @@ class CalendarPanel:
             bold = self.font_path + self.cfg.get("FONT_BOLD", "Roboto-Bold.ttf")
             medium = self.font_path + self.cfg.get("FONT_MEDIUM", "Roboto-Medium.ttf")
             self._fonts = {
-                "month": ImageFont.truetype(bold, self.s(84)),
-                "month_num": ImageFont.truetype(bold, self.s(54)),
-                "year": ImageFont.truetype(bold, self.s(18)),
+                "month_num": ImageFont.truetype(bold, self.s(self.HEADER_NUM_SIZE)),
+                "year": ImageFont.truetype(bold, self.s(self.HEADER_YEAR_SIZE)),
                 "weekday": ImageFont.truetype(bold, self.s(13)),
                 "day": ImageFont.truetype(medium, self.s(19)),
                 "day_bold": ImageFont.truetype(bold, self.s(19)),
                 "small": ImageFont.truetype(medium, self.s(13)),
             }
         return self._fonts
+
+    # Header geometry (reference px at zoom 1.0)
+    HEADER_PAD = 14          # left/right margin
+    HEADER_RIGHT_OFFSET = 46 # right block center = W - pad - offset
+    HEADER_NUM_SIZE = 48     # month number font size
+    HEADER_YEAR_SIZE = 17
+    HEADER_PILL_H = 24
+    HEADER_GAP = 5           # number ink bottom -> pill top
+    HEADER_MIN_SPACE = 14    # min space between month abbreviation and right block
+    HEADER_RAISE = 4         # shift the whole block up from vertical center
+
+    def header_layout(self, header_h: int) -> dict:
+        """
+        Computes (and caches) header geometry. The month-abbreviation font size is
+        derived so its cap height equals the right block height, then capped so the
+        widest abbreviation (any month) still leaves HEADER_MIN_SPACE to the block.
+        Being month-independent, every month uses the identical layout.
+        """
+        key = (header_h, self.width)
+        if getattr(self, "_header_cache", (None,))[0] == key:
+            return self._header_cache[1]
+        f = self.fonts
+        bold = self.font_path + self.cfg.get("FONT_BOLD", "Roboto-Bold.ttf")
+        pad = self.s(self.HEADER_PAD)
+        right_cx = self.width - pad - self.s(self.HEADER_RIGHT_OFFSET)
+
+        num_h = max(-f["month_num"].getbbox(f"{m:02d}", anchor="ls")[1] for m in range(1, 13))
+        pill_h, gap = self.s(self.HEADER_PILL_H), self.s(self.HEADER_GAP)
+        block_h = num_h + gap + pill_h
+        top = (header_h - block_h) / 2 - self.s(self.HEADER_RAISE)
+
+        # Right block left edge (widest of number / pill)
+        num_w = max(f["month_num"].getbbox(f"{m:02d}")[2] for m in range(1, 13))
+        pill_w = f["year"].getlength("2026") + self.s(20)
+        block_left = right_cx - max(num_w, pill_w) / 2
+        max_w = block_left - self.s(self.HEADER_MIN_SPACE) - pad
+
+        def cap_h(font):
+            return -font.getbbox("H", anchor="ls")[1]
+
+        def widest(font):
+            return max(font.getbbox(m, anchor="ls")[2] for m in MONTH_NAMES)
+
+        size = int(block_h / cap_h(ImageFont.truetype(bold, 100)) * 100)
+        month_font = ImageFont.truetype(bold, size)
+        while size > 10 and widest(month_font) > max_w:
+            size -= 1
+            month_font = ImageFont.truetype(bold, size)
+
+        layout = {
+            "pad": pad, "right_cx": right_cx, "top": top, "bottom": top + block_h,
+            "num_baseline": top + num_h, "pill_h": pill_h,
+            "pill_cy": top + num_h + gap + pill_h / 2,
+            "month_font": month_font, "month_size": size,
+            "month_cap": cap_h(month_font), "block_h": block_h,
+        }
+        self._header_cache = (key, layout)
+        return layout
 
     def colors(self, month: int, background: tuple) -> dict:
         """Accent colours for ``month`` on ``background`` (see season_colors)."""
@@ -246,24 +303,24 @@ class CalendarPanel:
         # 1) Header band
         header_h = int(H * 0.30)
         draw.rectangle([0, 0, W, header_h], fill=accent)
-        pad = self.s(14)
-        draw.text((pad, header_h * 0.56), MONTH_NAMES[month - 1], font=f["month"], fill=WHITE, anchor="lm")
+        L = self.header_layout(header_h)
 
-        # Month number + year pill, stacked and centered on a fixed column.
-        # Roboto digits are tabular ("01".."12" share one advance width), but "1"
-        # has extra side bearing, so center the *ink* box: "11" would otherwise
-        # look shifted right relative to the year pill.
-        right_cx = W - pad - self.s(46)
-        num_cy = header_h * 0.38
+        # Month abbreviation: cap height spans the whole right block (number top
+        # to pill bottom), so both sides share the same top and bottom lines.
+        draw.text((L["pad"], L["bottom"]), MONTH_NAMES[month - 1], font=L["month_font"],
+                  fill=WHITE, anchor="ls")
+
+        # Month number + year pill, stacked on a fixed column. Roboto digits are
+        # tabular ("01".."12" share one advance width), but "1" has extra side
+        # bearing, so center the *ink* box: "11" would otherwise look shifted right.
+        right_cx = L["right_cx"]
         num_str = f"{month:02d}"
-        x0, y0, x1, y1 = draw.textbbox((0, 0), num_str, font=f["month_num"], anchor="ls")
-        draw.text((right_cx - (x0 + x1) / 2, num_cy - (y0 + y1) / 2), num_str,
+        x0, _, x1, _ = draw.textbbox((0, 0), num_str, font=f["month_num"], anchor="ls")
+        draw.text((right_cx - (x0 + x1) / 2, L["num_baseline"]), num_str,
                   font=f["month_num"], fill=WHITE, anchor="ls")
         year_str = str(year)
-        year_w = draw.textlength(year_str, font=f["year"])
-        pill_w = year_w + self.s(20)
-        pill_h = self.s(26)
-        pill_cy = num_cy + self.s(46)
+        pill_w = draw.textlength(year_str, font=f["year"]) + self.s(20)
+        pill_h, pill_cy = L["pill_h"], L["pill_cy"]
         draw.rounded_rectangle([right_cx - pill_w / 2, pill_cy - pill_h / 2,
                                 right_cx + pill_w / 2, pill_cy + pill_h / 2],
                                radius=pill_h // 2, fill=WHITE)
