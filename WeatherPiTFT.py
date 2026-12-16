@@ -24,6 +24,9 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
+import time as _time
+START_TIME = _time.time()  # for measuring time-to-first-frame
+
 import datetime
 import json
 import locale
@@ -45,7 +48,7 @@ os.environ['SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH'] = '1'
 
 import pygame
 import pygame.gfxdraw
-import requests
+# 'requests' is imported lazily in the background fetch (saves ~1.5s before the first frame on a Pi Zero)
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from calendar_panel import CalendarPanel, blend, is_dark, season_colors, shift_month
@@ -321,6 +324,11 @@ class State:
     CALENDAR = None          # CalendarPanel instance
     CAL_OFFSET = 0           # months relative to the current month
     CAL_LAST_DATE = None     # last rendered date (redraw after midnight)
+
+    # Startup
+    STARTUP_ON_CALENDAR = False  # showing the calendar until the first fetch arrives
+    USER_INTERACTED = False
+    FIRST_FRAME_LOGGED = False
 
 # Moon Caching
 LAST_MOON_AGE = -1.0
@@ -656,6 +664,37 @@ def quit_all():
         thread.join()
 
     sys.exit()
+
+
+class LazyIcons(dict):
+    """
+    Icon registry that loads (and RGBA-converts) a PNG only on first use.
+    Loading all ~73 icons up front took ~7s on a Pi Zero 2 W; a screen needs ~15.
+    """
+
+    def __init__(self, image_path):
+        super().__init__()
+        self._path = image_path
+        self._files = {f.split('.')[0]: f for f in os.listdir(image_path) if f.split('.')[0]}
+        self._lock = threading.Lock()
+
+    def __missing__(self, key):
+        filename = self._files.get(key)
+        if filename is None:
+            raise KeyError(key)
+        with self._lock:
+            if not dict.__contains__(self, key):
+                dict.__setitem__(self, key, Image.open(self._path + filename).convert("RGBA"))
+        return dict.__getitem__(self, key)
+
+    def get(self, key, default=None):
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
+    def __contains__(self, key):
+        return key in self._files
 
 
 def image_factory(image_path):
@@ -1001,6 +1040,8 @@ class Update(object):
         Returns:
             dict: The fused weather data in the internal application format.
         """
+        import requests  # lazy: only needed in the background fetch thread
+
         # 1. Fetch Current Weather from OpenWeatherMap (Nowcasting)
         owm_key = config.get('OPENWEATHERMAP_API_KEY')
         owm_data = None
@@ -1135,11 +1176,12 @@ class Update(object):
             logger.error(f'Update failed: {e}')
 
     @staticmethod
-    def read_json() -> None:
-        """Timer-based background JSON reload."""
-        thread = threading.Timer(config["TIMER"]["RELOAD"], Update.read_json)
-        thread.start()
-        State.THREADS.append(thread)
+    def read_json(schedule: bool = True) -> None:
+        """Timer-based background JSON reload (``schedule=False`` for a one-off read)."""
+        if schedule:
+            thread = threading.Timer(config["TIMER"]["RELOAD"], Update.read_json)
+            thread.start()
+            State.THREADS.append(thread)
 
         State.READING_EXPIRY = pygame.time.get_ticks() + 1500
 
@@ -1394,10 +1436,13 @@ class Update(object):
                 daily = State.JSON_DATA['daily']['data'][0]
                 now = time.time()
                 is_day = daily['sunrise_ts'] <= now <= daily['sunset_ts']
-                new_theme = config['DAY_THEME'] if is_day else config['NIGHT_THEME']
-                load_theme(new_theme)
             except (KeyError, IndexError, TypeError):
-                pass
+                # No weather data yet (first start): approximate day as 06:00-18:00
+                is_day = 6 <= datetime.datetime.now().hour < 18
+            try:
+                load_theme(config['DAY_THEME'] if is_day else config['NIGHT_THEME'])
+            except (KeyError, OSError) as e:
+                logger.warning(f"Dynamic theme switch failed: {e}")
         update_accent()  # seasonal accent follows the month
 
         new_img = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
@@ -1458,19 +1503,40 @@ class Update(object):
 
     @staticmethod
     def run() -> None:
-        # First-time fetch synchronously to ensure we have data immediately
-        Update.initialize_hardware()
-        try:
-            logger.info('Initial synchronous weather fetch')
-            transformed = Update.fetch_hybrid_data()
-            with open(LOG_PATH + 'latest_weather.json', 'w+') as outputfile:
-                json.dump(transformed, outputfile, indent=2, sort_keys=True)
-            logger.info('Initial hybrid json file saved')
-        except Exception as e:
-            logger.warning(f"Initial hybrid fetch failed: {e}")
+        """
+        Fast startup: show something immediately, fetch in the background.
 
-        Update.update_json()
-        Update.read_json()
+        1. Use the last saved weather JSON if it exists (app restart without reboot).
+        2. Otherwise start on the calendar panel (needs no network) and switch to
+           the weather panel once the first fetch has arrived, unless the user
+           already started interacting.
+        3. Hardware probing (ddcutil), the first fetch and the update/reload
+           timers run in a background thread so the main loop starts right away.
+        """
+        Update.read_json(schedule=False)
+        if State.JSON_DATA:
+            logger.info('Startup: using cached weather data')
+        else:
+            logger.info('Startup: no cached weather data, showing calendar while fetching')
+            State.CURRENT_PANEL = State.PANEL_CALENDAR
+            State.STARTUP_ON_CALENDAR = True
+            Update.create_surface()
+
+        threading.Thread(target=Update._startup_background, name='startup', daemon=True).start()
+
+    @staticmethod
+    def _startup_background() -> None:
+        Update.initialize_hardware()
+        Update.update_json()   # fetch now + schedule periodic updates
+        Update.read_json()     # load it + schedule periodic reloads (redraws)
+
+        if State.STARTUP_ON_CALENDAR:
+            State.STARTUP_ON_CALENDAR = False
+            if (State.JSON_DATA and not State.USER_INTERACTED
+                    and State.CURRENT_PANEL == State.PANEL_CALENDAR):
+                logger.info('Startup: weather data ready, switching to weather panel')
+                State.CURRENT_PANEL = State.PANEL_WEATHER
+                Update.create_surface()
 
 
 def get_brightness():
@@ -1709,7 +1775,8 @@ def loop() -> None:
 
     while running:
         # Check idle timeout (60 seconds)
-        if State.CURRENT_PANEL != 0:
+        # (not while waiting for the first weather data: the weather panel would be empty)
+        if State.CURRENT_PANEL != 0 and State.JSON_DATA and not State.STARTUP_ON_CALENDAR:
             if pygame.time.get_ticks() - last_interaction_time > 60000:
                 if State.CURRENT_PANEL == State.PANEL_CALENDAR and not State.CALENDAR.idle_return:
                     # Stay on the calendar, but snap back to the current month
@@ -1775,6 +1842,10 @@ def loop() -> None:
                 screen.blit(py_image, (0, 0))
                 pygame.display.update()
 
+            if not State.FIRST_FRAME_LOGGED:
+                State.FIRST_FRAME_LOGGED = True
+                logger.info(f"First frame after {time.time() - START_TIME:.2f}s")
+
             # Optional screenshot for debugging (enabled via command line or config)
             if '--screenshot' in sys.argv:
                 try:
@@ -1814,6 +1885,7 @@ def loop() -> None:
 
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 last_interaction_time = pygame.time.get_ticks()
+                State.USER_INTERACTED = True
                 logger.info(f"Pygame received MOUSEBUTTONDOWN: button={event.button}, pos={event.pos}")
                 swipe_start_pos = event.pos
                 swipe_start_time = pygame.time.get_ticks()
@@ -1906,7 +1978,7 @@ if __name__ == '__main__':
             State.PARTICLES = Particles()
             State.PARTICLE_LIST = State.PARTICLES.create_particle_list()
 
-        images = image_factory(ICON_PATH)
+        images = LazyIcons(ICON_PATH)
 
         loop()
 
