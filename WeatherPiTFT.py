@@ -297,6 +297,8 @@ class State:
     FINAL_IMG = None
     COMPOSITION_SURF = None
     WEATHER_SURF = None
+    WEATHER_SURF_PANEL = None  # panel the current WEATHER_SURF was rendered for
+    RENDER_LOCK = threading.RLock()
     DYNAMIC_SURF = None
     TIME_SURF = None
     MOUSE_SURF = None
@@ -1410,12 +1412,12 @@ class Update(object):
         State.CAL_LAST_DATE = today
 
     @staticmethod
-    def _draw_footer(draw: ImageDraw.Draw) -> None:
+    def _draw_footer(draw: ImageDraw.Draw, panel: int) -> None:
         """Draws the footer: page dots, IP address (small, centered); status icons are drawn separately."""
         dot_y, dot_spacing, start_x = z(STATUS_AXIS_Y + 6), z(14), z(18)
         r = z(3)
         for i in range(State.MAX_PANELS):
-            color = MAIN_FONT_COLOR if i == State.CURRENT_PANEL else INACTIVE_COLOR
+            color = MAIN_FONT_COLOR if i == panel else INACTIVE_COLOR
             cx = start_x + i * dot_spacing
             draw.ellipse([cx - r, dot_y - r, cx + r, dot_y + r], fill=color)
 
@@ -1427,8 +1429,21 @@ class Update(object):
 
     @staticmethod
     def create_surface() -> Image.Image:
-        """Main rendering method for the weather and control panels."""
-        if not State.JSON_DATA and State.CURRENT_PANEL != State.PANEL_CALENDAR: return
+        """
+        Main rendering method for all panels.
+
+        Called from the main loop and from timer/background threads, so renders are
+        serialized, and the result is tagged with the panel it was rendered for
+        (State.WEATHER_SURF_PANEL). The compositor uses that tag, not CURRENT_PANEL,
+        to decide whether the clock layer belongs on top; otherwise a panel switch
+        during a slow render showed the clock over the calendar.
+        """
+        with State.RENDER_LOCK:
+            return Update._create_surface(State.CURRENT_PANEL)
+
+    @staticmethod
+    def _create_surface(panel: int) -> Image.Image:
+        if not State.JSON_DATA and panel != State.PANEL_CALENDAR: return
 
         # Handle Dynamic Theme Switching
         if config.get('DYNAMIC_THEME'):
@@ -1453,7 +1468,7 @@ class Update(object):
         # 1. Status Indicators
         Update._draw_status_indicators(new_img)
 
-        if State.CURRENT_PANEL == 0:
+        if panel == State.PANEL_WEATHER:
             # --- Panel 0: Modern Dashboard Layout ---
             try:
                 curr, daily = State.JSON_DATA['current']['data'][0], State.JSON_DATA['daily']['data']
@@ -1472,18 +1487,18 @@ class Update(object):
                 logger.warning(f"Weather rendering failed: {e}")
                 DrawString(draw, "Weather Data Unavailable", FONT_BIG_BOLD, RED, 100).center(1, 0)
 
-        elif State.CURRENT_PANEL == 1:
+        elif panel == State.PANEL_LCD:
             # --- Panel 1: LCD Input Control ---
             Update._draw_lcd_control_panel(draw)
 
-        elif State.CURRENT_PANEL == State.PANEL_CALENDAR:
+        elif panel == State.PANEL_CALENDAR:
             # --- Panel 2: Monthly Calendar ---
             Update._draw_calendar_panel(new_img)
 
         # 2. Footer
-        Update._draw_footer(draw)
+        Update._draw_footer(draw, panel)
 
-        State.WEATHER_SURF, State.WEATHER_DIRTY = new_img, True
+        State.WEATHER_SURF, State.WEATHER_SURF_PANEL, State.WEATHER_DIRTY = new_img, panel, True
         State.THREADS = [t for t in State.THREADS if t.is_alive()]
         State.UPDATING_EXPIRY = pygame.time.get_ticks() + 1500
         return State.WEATHER_SURF
@@ -1828,7 +1843,7 @@ def loop() -> None:
             # Use pre-allocated composition_surf to avoid per-frame allocations
             State.COMPOSITION_SURF.paste(State.DISPLAY_SURF, (0, 0))
             State.COMPOSITION_SURF.paste(State.DYNAMIC_SURF, (0, 0), State.DYNAMIC_SURF)
-            if State.CURRENT_PANEL == 0:
+            if State.WEATHER_SURF_PANEL == State.PANEL_WEATHER:
                 State.COMPOSITION_SURF.paste(State.TIME_SURF, (0, 0), State.TIME_SURF)
 
             # Re-blit to final_img
