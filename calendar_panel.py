@@ -202,8 +202,8 @@ class CalendarPanel:
             medium = self.font_path + self.cfg.get("FONT_MEDIUM", "Roboto-Medium.ttf")
             self._fonts = {
                 "month": ImageFont.truetype(bold, self.s(84)),
-                "month_num": ImageFont.truetype(bold, self.s(44)),
-                "year": ImageFont.truetype(bold, self.s(15)),
+                "month_num": ImageFont.truetype(bold, self.s(54)),
+                "year": ImageFont.truetype(bold, self.s(18)),
                 "weekday": ImageFont.truetype(bold, self.s(13)),
                 "day": ImageFont.truetype(medium, self.s(19)),
                 "day_bold": ImageFont.truetype(bold, self.s(19)),
@@ -249,16 +249,26 @@ class CalendarPanel:
         pad = self.s(14)
         draw.text((pad, header_h * 0.56), MONTH_NAMES[month - 1], font=f["month"], fill=WHITE, anchor="lm")
 
-        right_cx = W - pad - self.s(36)
-        draw.text((right_cx, header_h * 0.42), f"{month:02d}", font=f["month_num"], fill=WHITE, anchor="mm")
+        # Month number + year pill, stacked and centered on a fixed column.
+        # Roboto digits are tabular ("01".."12" share one advance width), but "1"
+        # has extra side bearing, so center the *ink* box: "11" would otherwise
+        # look shifted right relative to the year pill.
+        right_cx = W - pad - self.s(46)
+        num_cy = header_h * 0.38
+        num_str = f"{month:02d}"
+        x0, y0, x1, y1 = draw.textbbox((0, 0), num_str, font=f["month_num"], anchor="ls")
+        draw.text((right_cx - (x0 + x1) / 2, num_cy - (y0 + y1) / 2), num_str,
+                  font=f["month_num"], fill=WHITE, anchor="ls")
         year_str = str(year)
-        pill_w = draw.textlength(year_str, font=f["year"]) + self.s(18)
-        pill_h = self.s(22)
-        pill_cy = header_h * 0.42 + self.s(36)
+        year_w = draw.textlength(year_str, font=f["year"])
+        pill_w = year_w + self.s(20)
+        pill_h = self.s(26)
+        pill_cy = num_cy + self.s(46)
         draw.rounded_rectangle([right_cx - pill_w / 2, pill_cy - pill_h / 2,
                                 right_cx + pill_w / 2, pill_cy + pill_h / 2],
                                radius=pill_h // 2, fill=WHITE)
-        x = right_cx - draw.textlength(year_str, font=f["year"]) / 2
+        yx0, _, yx1, _ = draw.textbbox((0, 0), year_str, font=f["year"], anchor="lm")
+        x = right_cx - (yx0 + yx1) / 2  # ink-centered, same reason as the month number
         for i, ch in enumerate(year_str):
             draw.text((x, pill_cy), ch, font=f["year"], fill=GOOGLE_COLORS[i % 4], anchor="lm")
             x += draw.textlength(ch, font=f["year"])
