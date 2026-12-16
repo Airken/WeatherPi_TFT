@@ -211,21 +211,20 @@ class CalendarPanel:
         return self._fonts
 
     # Header geometry (reference px at zoom 1.0)
-    HEADER_PAD = 14          # left/right margin
-    HEADER_RIGHT_OFFSET = 46 # right block center = W - pad - offset
+    HEADER_PAD = 14          # minimum left/right margin
     HEADER_NUM_SIZE = 48     # month number font size
     HEADER_YEAR_SIZE = 17
     HEADER_PILL_H = 24
     HEADER_GAP = 5           # number ink bottom -> pill top
-    HEADER_MIN_SPACE = 14    # min space between month abbreviation and right block
+    HEADER_SPACE = 14        # space between month abbreviation and right block
     HEADER_RAISE = 4         # shift the whole block up from vertical center
 
     def header_layout(self, header_h: int) -> dict:
         """
-        Computes (and caches) header geometry. The month-abbreviation font size is
-        derived so its cap height equals the right block height, then capped so the
-        widest abbreviation (any month) still leaves HEADER_MIN_SPACE to the block.
-        Being month-independent, every month uses the identical layout.
+        Computes (and caches) vertical header geometry and the abbreviation font.
+        The font size is derived so its cap height equals the right block height,
+        then capped so the widest month + HEADER_SPACE + block still fits within
+        HEADER_PAD margins. Horizontal centering is done per month in render().
         """
         key = (header_h, self.width)
         if getattr(self, "_header_cache", (None,))[0] == key:
@@ -233,24 +232,23 @@ class CalendarPanel:
         f = self.fonts
         bold = self.font_path + self.cfg.get("FONT_BOLD", "Roboto-Bold.ttf")
         pad = self.s(self.HEADER_PAD)
-        right_cx = self.width - pad - self.s(self.HEADER_RIGHT_OFFSET)
+        space = self.s(self.HEADER_SPACE)
 
-        num_h = max(-f["month_num"].getbbox(f"{m:02d}", anchor="ls")[1] for m in range(1, 13))
+        num_h = max(-self.ink_box(f["month_num"], f"{m:02d}")[1] for m in range(1, 13))
         pill_h, gap = self.s(self.HEADER_PILL_H), self.s(self.HEADER_GAP)
         block_h = num_h + gap + pill_h
         top = (header_h - block_h) / 2 - self.s(self.HEADER_RAISE)
 
-        # Right block left edge (widest of number / pill)
-        num_w = max(f["month_num"].getbbox(f"{m:02d}")[2] for m in range(1, 13))
+        # Widest possible right block (number ink or year pill)
+        num_w = max(self.ink_width(f["month_num"], f"{m:02d}") for m in range(1, 13))
         pill_w = f["year"].getlength("2026") + self.s(20)
-        block_left = right_cx - max(num_w, pill_w) / 2
-        max_w = block_left - self.s(self.HEADER_MIN_SPACE) - pad
+        max_w = self.width - 2 * pad - space - max(num_w, pill_w)
 
         def cap_h(font):
-            return -font.getbbox("H", anchor="ls")[1]
+            return -self.ink_box(font, "H")[1]
 
         def widest(font):
-            return max(font.getbbox(m, anchor="ls")[2] for m in MONTH_NAMES)
+            return max(self.ink_width(font, m) for m in MONTH_NAMES)
 
         size = int(block_h / cap_h(ImageFont.truetype(bold, 100)) * 100)
         month_font = ImageFont.truetype(bold, size)
@@ -259,7 +257,7 @@ class CalendarPanel:
             month_font = ImageFont.truetype(bold, size)
 
         layout = {
-            "pad": pad, "right_cx": right_cx, "top": top, "bottom": top + block_h,
+            "space": space, "top": top, "bottom": top + block_h,
             "num_baseline": top + num_h, "pill_h": pill_h,
             "pill_cy": top + num_h + gap + pill_h / 2,
             "month_font": month_font, "month_size": size,
@@ -267,6 +265,24 @@ class CalendarPanel:
         }
         self._header_cache = (key, layout)
         return layout
+
+    @staticmethod
+    def ink_box(font, text, anchor="ls"):
+        """
+        Exact ink bounding box (x0, y0, x1, y1) relative to the anchor point.
+        font.getbbox()/textbbox() include side bearings horizontally, which would
+        make the visual margins uneven (e.g. 'M', 'J', '1').
+        """
+        mask, (ox, oy) = font.getmask2(text, anchor=anchor)
+        b = mask.getbbox()
+        if not b:
+            return (0, 0, 0, 0)
+        return (ox + b[0], oy + b[1], ox + b[2], oy + b[3])
+
+    @classmethod
+    def ink_width(cls, font, text):
+        x0, _, x1, _ = cls.ink_box(font, text)
+        return x1 - x0
 
     def colors(self, month: int, background: tuple) -> dict:
         """Accent colours for ``month`` on ``background`` (see season_colors)."""
@@ -305,26 +321,30 @@ class CalendarPanel:
         draw.rectangle([0, 0, W, header_h], fill=accent)
         L = self.header_layout(header_h)
 
-        # Month abbreviation: cap height spans the whole right block (number top
-        # to pill bottom), so both sides share the same top and bottom lines.
-        draw.text((L["pad"], L["bottom"]), MONTH_NAMES[month - 1], font=L["month_font"],
-                  fill=WHITE, anchor="ls")
-
-        # Month number + year pill, stacked on a fixed column. Roboto digits are
-        # tabular ("01".."12" share one advance width), but "1" has extra side
-        # bearing, so center the *ink* box: "11" would otherwise look shifted right.
-        right_cx = L["right_cx"]
+        # Month abbreviation + number/year block form one group centered in the
+        # header (equal ink distance to the left and right borders). The
+        # abbreviation's cap height spans the right block (number top to pill
+        # bottom), so both share the same top and bottom lines.
+        # Roboto digits are tabular, but "1" has extra side bearing, so all
+        # horizontal measurements use the *ink* box ("11" stays centered).
+        abbr = MONTH_NAMES[month - 1]
         num_str = f"{month:02d}"
-        x0, _, x1, _ = draw.textbbox((0, 0), num_str, font=f["month_num"], anchor="ls")
-        draw.text((right_cx - (x0 + x1) / 2, L["num_baseline"]), num_str,
+        ax0, _, ax1, _ = self.ink_box(L["month_font"], abbr)
+        nx0, _, nx1, _ = self.ink_box(f["month_num"], num_str)
+        pill_w = draw.textlength(str(year), font=f["year"]) + self.s(20)
+        block_w = max(nx1 - nx0, pill_w)
+        group_left = (W - ((ax1 - ax0) + L["space"] + block_w)) / 2
+        right_cx = group_left + (ax1 - ax0) + L["space"] + block_w / 2
+
+        draw.text((group_left - ax0, L["bottom"]), abbr, font=L["month_font"], fill=WHITE, anchor="ls")
+        draw.text((right_cx - (nx0 + nx1) / 2, L["num_baseline"]), num_str,
                   font=f["month_num"], fill=WHITE, anchor="ls")
         year_str = str(year)
-        pill_w = draw.textlength(year_str, font=f["year"]) + self.s(20)
         pill_h, pill_cy = L["pill_h"], L["pill_cy"]
         draw.rounded_rectangle([right_cx - pill_w / 2, pill_cy - pill_h / 2,
-                                right_cx + pill_w / 2, pill_cy + pill_h / 2],
+                                right_cx + pill_w / 2 - 1, pill_cy + pill_h / 2],  # x1 is inclusive
                                radius=pill_h // 2, fill=WHITE)
-        yx0, _, yx1, _ = draw.textbbox((0, 0), year_str, font=f["year"], anchor="lm")
+        yx0, _, yx1, _ = self.ink_box(f["year"], year_str, anchor="lm")
         x = right_cx - (yx0 + yx1) / 2  # ink-centered, same reason as the month number
         for i, ch in enumerate(year_str):
             draw.text((x, pill_cy), ch, font=f["year"], fill=GOOGLE_COLORS[i % 4], anchor="lm")
