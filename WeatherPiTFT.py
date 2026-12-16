@@ -1016,6 +1016,23 @@ def paste_icon(img, name, x, y, size, fill=None, angle=None, shadow=False):
     icon.draw_absolut_position((int(x), int(y)))
 
 
+def aqi_color(aqi):
+    """US AQI category colours (good, moderate, USG, unhealthy, very unhealthy, hazardous)."""
+    for limit, color in ((50, (52, 168, 83)), (100, (240, 180, 0)), (150, (245, 124, 0)),
+                         (200, (217, 48, 37)), (300, (142, 36, 170))):
+        if aqi <= limit:
+            return color
+    return (126, 0, 35)
+
+
+def uv_color(uv):
+    """WHO UV index colours (low, moderate, high, very high, extreme)."""
+    for limit, color in ((2, (52, 168, 83)), (5, (240, 180, 0)), (7, (245, 124, 0)), (10, (217, 48, 37))):
+        if uv < limit + 1:
+            return color
+    return (142, 36, 170)
+
+
 CARDINALS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW']
 
 
@@ -1068,7 +1085,7 @@ class Update(object):
         om_params = {
             "latitude": config['LATITUDE'], "longitude": config['LONGITUDE'],
             "current": "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m",
-            "daily": "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max,precipitation_sum,snowfall_sum",
+            "daily": "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max,precipitation_sum,snowfall_sum,uv_index_max",
             "hourly": "temperature_2m,precipitation_probability",
             "forecast_hours": 36,
             "timezone": "auto", "models": config.get('OPEN_METEO_MODELS', 'best_match'),
@@ -1083,7 +1100,20 @@ class Update(object):
         if "error" in om_data:
             raise ValueError(f"Open-Meteo Error: {om_data.get('reason')}")
 
-        return Update.transform_hybrid_data(om_data, owm_data)
+        transformed = Update.transform_hybrid_data(om_data, owm_data)
+
+        # 3. Air quality (optional; failures never break the weather update)
+        try:
+            aq_res = requests.get("https://air-quality-api.open-meteo.com/v1/air-quality", params={
+                "latitude": config['LATITUDE'], "longitude": config['LONGITUDE'],
+                "current": "us_aqi,pm2_5", "timezone": "auto",
+            }, timeout=10)
+            aq = aq_res.json().get('current', {})
+            transformed['air'] = {'aqi': aq.get('us_aqi'), 'pm2_5': aq.get('pm2_5')}
+        except Exception as e:
+            logger.warning(f"Air quality fetch failed: {e}")
+
+        return transformed
 
     @staticmethod
     def transform_hybrid_data(om_data: dict, owm_data: dict = None) -> dict:
@@ -1151,7 +1181,8 @@ class Update(object):
                 'low_temp': daily['temperature_2m_min'][i], 'high_temp': daily['temperature_2m_max'][i],
                 'sunrise_ts': iso_to_timestamp(daily['sunrise'][i]), 'sunset_ts': iso_to_timestamp(daily['sunset'][i]),
                 'pop': daily['precipitation_probability_max'][i], 'precip': daily['precipitation_sum'][i],
-                'snow': daily['snowfall_sum'][i], 'weather': {'icon': f"{d_icon}d"}
+                'snow': daily['snowfall_sum'][i], 'weather': {'icon': f"{d_icon}d"},
+                'uv_max': (daily.get('uv_index_max') or [None] * (i + 1))[i]
             })
         return transformed
 
@@ -1285,35 +1316,43 @@ class Update(object):
 
     @staticmethod
     def _draw_stats_grid(draw: ImageDraw.Draw, img: Image.Image, curr: dict, daily: list, temp_unit: str) -> None:
-        """Draws the 3x2 grid of weather statistics (icon + value)."""
+        """Draws the 3x2 grid of weather statistics."""
         c1, c2, c3 = 12, 118, 222
         y1, y2 = STATS_Y, STATS_Y + STATS_ROW_H
 
-        df_sun = theme["DATE_FORMAT"]["SUNRISE_SUNSET"]
-        sunrise = convert_timestamp(daily[0]['sunrise_ts'], df_sun)
-        sunset = convert_timestamp(daily[0]['sunset_ts'], df_sun)
-
-        # Row 1: Humidity | Rain probability | Sunrise
+        # Row 1: Humidity | Rain probability | Air quality
         Update._draw_stat(draw, img, c1, y1, 'humidity', f"{int(curr['rh'])}%", BLUE)
         pop_icon = 'precipsnow' if State.PRECIP_TYPE == config['LOCALE']['SNOW_STR'] else 'preciprain'
         rain_right = Update._draw_stat(draw, img, c2, y1, pop_icon, f"{daily[0]['pop']}%", BLUE, icon_fill=BLUE)
-        Update._draw_stat(draw, img, c3, y1, 'sunrise', sunrise)
+        air = State.JSON_DATA.get('air', {})
+        Update._draw_level(draw, c3, y1, "AQI", air.get('aqi'), aqi_color)
 
         # Optional precipitation particles next to the rain value
         State.ANIME_X = int(rain_right / ZOOM + 6)
         State.ANIME_Y = y1 - 12
 
-        # Row 2: Wind | Feels like | Sunset
+        # Row 2: Wind | Feels like | UV index (today's max)
         speed_unit = 'km/h' if METRIC else 'mph'
         Update._draw_stat(draw, img, c1, y2, 'arrow', f"{curr['wind_cdir']} {int(round(curr['wind_spd']))}",
                           unit=speed_unit, icon_fill=MUTED_COLOR, angle=wind_arrow_angle(curr['wind_cdir']))
         draw.text((z(c2), z(y2)), "Feels", font=FONT_TINY, fill=MUTED_COLOR, anchor="lm")
         draw.text((z(c2) + draw.textlength("Feels ", font=FONT_TINY), z(y2)),
                   f"{int(round(curr['app_temp']))}°", font=FONT_STD_BOLD, fill=ORANGE, anchor="lm")
-        Update._draw_stat(draw, img, c3, y2, 'sunset', sunset)
+        Update._draw_level(draw, c3, y2, "UV", daily[0].get('uv_max'), uv_color)
 
     @staticmethod
-    def _draw_hourly(draw: ImageDraw.Draw, hourly: list) -> None:
+    def _draw_level(draw, x, y, label, value, color_fn) -> None:
+        """'LABEL value' cell where the value is coloured by its severity level."""
+        draw.text((z(x), z(y)), label, font=FONT_TINY, fill=MUTED_COLOR, anchor="lm")
+        vx = z(x) + draw.textlength(label + " ", font=FONT_TINY)
+        if value is None:
+            draw.text((vx, z(y)), "--", font=FONT_STD_BOLD, fill=MUTED_COLOR, anchor="lm")
+            return
+        v = int(round(value))
+        draw.text((vx, z(y)), str(v), font=FONT_STD_BOLD, fill=color_fn(v), anchor="lm")
+
+    @staticmethod
+    def _draw_hourly(draw: ImageDraw.Draw, img: Image.Image, hourly: list, sun_times: tuple = None) -> None:
         """Draws the next-12h chart: temperature line over precipitation-probability bars."""
         now = time.time()
         points = [h for h in hourly if h.get('ts', 0) >= now - 3600][:HOURLY_HOURS + 1]
@@ -1334,6 +1373,18 @@ class Update(object):
         lx += z(70)
         draw.line([lx, y0 + z(6), lx + z(10), y0 + z(6)], fill=ORANGE, width=max(1, z(2)))
         draw.text((lx + z(14), y0), "temp", font=FONT_TINY, fill=ORANGE, anchor="lt")
+
+        # Sunrise / sunset (moved here from the stats grid)
+        if sun_times:
+            sunrise, sunset = sun_times
+            rx = SURFACE_WIDTH - z(12)
+            draw.text((rx, y0), sunset, font=FONT_TINY, fill=MAIN_FONT_COLOR, anchor="rt")
+            rx -= draw.textlength(sunset, font=FONT_TINY) + z(15)
+            paste_icon(img, 'sunset', rx, y0 - z(1), 13)
+            rx -= z(6)
+            draw.text((rx, y0), sunrise, font=FONT_TINY, fill=MAIN_FONT_COLOR, anchor="rt")
+            rx -= draw.textlength(sunrise, font=FONT_TINY) + z(15)
+            paste_icon(img, 'sunrise', rx, y0 - z(1), 13)
 
         # Precipitation bars
         for i, h in enumerate(points):
@@ -1480,7 +1531,10 @@ class Update(object):
 
                 Update._draw_hero_area(draw, new_img, curr, temp_unit)
                 Update._draw_stats_grid(draw, new_img, curr, daily, temp_unit)
-                Update._draw_hourly(draw, State.JSON_DATA.get('hourly', {}).get('data', []))
+                df_sun = theme["DATE_FORMAT"]["SUNRISE_SUNSET"]
+                sun_times = (convert_timestamp(daily[0]['sunrise_ts'], df_sun),
+                             convert_timestamp(daily[0]['sunset_ts'], df_sun))
+                Update._draw_hourly(draw, new_img, State.JSON_DATA.get('hourly', {}).get('data', []), sun_times)
                 Update._draw_forecast(draw, new_img, daily)
 
             except Exception as e:
