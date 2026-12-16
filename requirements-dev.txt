@@ -1,0 +1,7 @@
+# Desktop / CI: everything needed to run the app headless and the tests.
+# (The Pi additionally needs luma.core, luma.lcd and rpi_hardware_pwm from requirements.txt.)
+pygame>=2.1
+requests>=2.23.0
+Pillow>=8.2.0
+holidays
+pytest

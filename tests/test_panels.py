@@ -1,0 +1,148 @@
+"""Panels (panels/*.py) and night mode, driven through the app's public functions."""
+import datetime
+
+import pytest
+
+from conftest import make_weather
+
+
+# --- rendering -----------------------------------------------------------
+@pytest.mark.parametrize("theme", ["example.theme", "darcula.theme"])
+@pytest.mark.parametrize("panel", [0, 1, 2])
+def test_every_panel_renders(fresh, theme, panel):
+    app = fresh
+    app.load_theme(theme)
+    app.State.CURRENT_PANEL = panel
+    img = app.Update.create_surface()
+    assert img is not None and img.size == (app.SURFACE_WIDTH, app.SURFACE_HEIGHT)
+    assert app.State.WEATHER_SURF_PANEL is app.State.PANELS[panel]
+
+
+def test_weather_panel_renders_without_errors(fresh, monkeypatch):
+    warnings = []
+    monkeypatch.setattr(fresh.logger, "warning", lambda msg, *a, **k: warnings.append(msg))
+    fresh.Update.create_surface()
+    assert not warnings
+
+
+def test_weather_panel_unavailable_without_data(fresh):
+    fresh.State.JSON_DATA = {}
+    fresh.State.WEATHER_SURF_PANEL = None
+    assert fresh.Update.create_surface() is None
+    assert fresh.State.WEATHER_SURF_PANEL is None   # nothing rendered, no clock overlay
+
+
+def test_rain_chance_uses_next_12h(fresh):
+    weather = fresh.State.PANELS[0]
+    expected = max(h['pop'] for h in fresh.State.JSON_DATA['hourly']['data'][:13])
+    assert weather._rain_chance(fresh.State.JSON_DATA['daily']['data']) == expected
+    fresh.State.JSON_DATA['hourly']['data'] = []
+    assert weather._rain_chance([{'pop': 7}]) == 7     # fallback: today's max
+
+
+@pytest.mark.parametrize("cdir, spd, value, unit", [
+    ("E", 13, "E 13", "km/h"), ("ESE", 24, "ESE 24", None), ("WNW", 115, "115", None),
+])
+def test_wind_cell_fits_its_column(fresh, monkeypatch, cdir, spd, value, unit):
+    fresh.State.JSON_DATA = make_weather(wind_cdir=cdir, wind_spd=spd)
+    weather = fresh.State.PANELS[0]
+    calls = []
+    real = weather._draw_stat
+
+    def spy(draw, img, x, y, icon, val, *args, **kwargs):
+        if icon == 'arrow':
+            calls.append((val, kwargs.get('unit')))
+        return real(draw, img, x, y, icon, val, *args, **kwargs)
+
+    monkeypatch.setattr(weather, "_draw_stat", spy)
+    fresh.Update.create_surface()
+    assert calls == [(value, unit)]
+
+
+# --- calendar panel ----------------------------------------------------------
+def test_calendar_swipe_tap_and_reset(fresh):
+    cal = fresh.State.PANELS[fresh.State.PANEL_CALENDAR]
+    fresh.switch_panel(fresh.State.PANEL_CALENDAR)
+    assert cal.on_vertical_swipe(1) and cal.offset == 1
+    assert cal.on_vertical_swipe(-1) and cal.on_vertical_swipe(-1) and cal.offset == -1
+    assert cal.on_tap((10, 10)) and cal.offset == 0
+    assert not cal.on_tap((10, 10))
+    cal.on_vertical_swipe(1)
+    fresh.switch_panel(fresh.State.PANEL_WEATHER)
+    assert cal.offset == 0      # reset on leave
+
+
+def test_calendar_redraws_after_midnight(fresh):
+    cal = fresh.State.PANELS[fresh.State.PANEL_CALENDAR]
+    cal.last_date = datetime.date.today()
+    assert not cal.needs_redraw()
+    cal.last_date = datetime.date.today() - datetime.timedelta(days=1)
+    assert cal.needs_redraw()
+
+
+# --- LCD panel ---------------------------------------------------------------
+def test_lcd_hit_testing_matches_drawn_buttons(fresh):
+    lcd = fresh.State.PANELS[fresh.State.PANEL_LCD]
+    buttons = lcd._buttons()
+    assert [b[1] for b in buttons] == [i['name'] for i in fresh.MONITOR_INPUTS]
+    for i, _, y0, y1 in buttons:
+        assert lcd._hit((160, (y0 + y1) // 2)) == i
+    assert lcd._hit((160, 20)) is None
+    assert lcd.on_hover((160, (buttons[1][2] + buttons[1][3]) // 2))
+    assert fresh.State.HOVERED_BUTTON == 1
+    assert not lcd.on_hover((160, (buttons[1][2] + buttons[1][3]) // 2))  # unchanged
+
+
+def test_lcd_tap_switches_input(fresh, monkeypatch):
+    switched = []
+    monkeypatch.setattr(fresh, "switch_monitor_input", switched.append)
+    lcd = fresh.State.PANELS[fresh.State.PANEL_LCD]
+    _, _, y0, y1 = lcd._buttons()[2]
+    lcd.on_tap((160, (y0 + y1) // 2))
+    assert switched == [2]
+
+
+# --- night mode --------------------------------------------------------------
+@pytest.mark.parametrize("start, end, t, expected", [
+    ("23:00", "07:00", (22, 59), False), ("23:00", "07:00", (23, 0), True),
+    ("23:00", "07:00", (3, 0), True), ("23:00", "07:00", (7, 0), False),
+    ("13:00", "15:00", (14, 0), True), ("13:00", "15:00", (15, 0), False),
+])
+def test_night_window(fresh, start, end, t, expected):
+    fresh.config['NIGHT_MODE'] = {"ENABLED": True, "START": start, "END": end}
+    assert fresh.night_window_active(datetime.datetime(2026, 1, 1, *t)) is expected
+
+
+def test_night_mode_disabled_or_invalid(fresh):
+    assert not fresh.night_window_active(datetime.datetime(2026, 1, 1, 3, 0))
+    fresh.config['NIGHT_MODE'] = {"ENABLED": True, "START": "bad", "END": "07:00"}
+    assert not fresh.night_window_active(datetime.datetime(2026, 1, 1, 3, 0))
+
+
+def _night_now(app):
+    now = datetime.datetime.now()
+    app.config['NIGHT_MODE'] = {"ENABLED": True, "START": f"{now.hour:02d}:00",
+                                "END": f"{(now.hour + 1) % 24:02d}:59", "BRIGHTNESS": 5, "WAKE_SECONDS": 30}
+
+
+def test_night_mode_enter_wake_and_leave(fresh):
+    _night_now(fresh)
+    fresh.State.CURRENT_PANEL = fresh.State.PANEL_CALENDAR
+    fresh.update_night_mode()
+    assert fresh.State.NIGHT_ACTIVE and fresh.current_panel() is fresh.State.NIGHT_PANEL
+    assert fresh.State.CURRENT_PANEL == fresh.State.PANEL_WEATHER   # wakes up on home
+    assert fresh.get_brightness() == 5
+    assert fresh.State.WEATHER_SURF_PANEL is fresh.State.NIGHT_PANEL
+    assert not fresh.State.NIGHT_PANEL.chrome and not fresh.State.NIGHT_PANEL.shows_clock
+
+    fresh.wake_from_night()
+    fresh.update_night_mode()
+    assert not fresh.State.NIGHT_ACTIVE and fresh.current_panel() is fresh.State.PANELS[0]
+
+    fresh.State.NIGHT_WAKE_UNTIL = 0          # wake period over
+    fresh.update_night_mode()
+    assert fresh.State.NIGHT_ACTIVE
+
+    fresh.config['NIGHT_MODE']['ENABLED'] = False
+    fresh.update_night_mode()
+    assert not fresh.State.NIGHT_ACTIVE

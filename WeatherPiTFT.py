@@ -68,7 +68,7 @@ except ImportError:
     HardwarePWM = None
 
 # --- 1. Constants & Path Setup ---
-PATH = sys.path[0] + '/'
+PATH = os.path.dirname(os.path.abspath(__file__)) + '/'
 ICON_PATH = PATH + '/icons/'
 FONT_PATH = PATH + '/fonts/'
 LOG_PATH = PATH + '/logs/'
@@ -87,14 +87,29 @@ if not logger.handlers:
     logger.addHandler(ch)
 
 # --- 3. Configuration & Theme Loading ---
-try:
-    config_data = open(PATH + 'config.json').read()
-    config = json.loads(config_data)
-except FileNotFoundError:
-    # Fallback to my.config if config.json is missing
-    logger.warning("config.json not found, trying my.config")
-    config_data = open(PATH + 'my.config').read()
-    config = json.loads(config_data)
+def cli_option(name, default=None):
+    """Value following ``name`` on the command line (e.g. --config FILE), else default."""
+    if name in sys.argv:
+        i = sys.argv.index(name)
+        if i + 1 < len(sys.argv):
+            return sys.argv[i + 1]
+    return default
+
+
+HEADLESS = '--headless' in sys.argv  # dummy video driver (tests / CI), even when not on a Pi
+
+_config_file = cli_option('--config')
+if _config_file:
+    config = json.loads(open(_config_file).read())
+else:
+    try:
+        config_data = open(PATH + 'config.json').read()
+        config = json.loads(config_data)
+    except FileNotFoundError:
+        # Fallback to my.config if config.json is missing
+        logger.warning("config.json not found, trying my.config")
+        config_data = open(PATH + 'my.config').read()
+        config = json.loads(config_data)
 
 
 def detect_env() -> str:
@@ -262,7 +277,10 @@ OWM_MAPPING = {
     "Tornado": ("a05", "Tornado"),
 }
 
-locale.setlocale(locale.LC_ALL, (config['LOCALE']['ISO'], 'UTF-8'))
+try:
+    locale.setlocale(locale.LC_ALL, (config['LOCALE']['ISO'], 'UTF-8'))
+except locale.Error:
+    logger.warning(f"Locale {config['LOCALE']['ISO']}.UTF-8 not available, using the system default")
 
 def degree_to_cardinal(d):
     dirs = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW']
@@ -574,6 +592,8 @@ if config['ENV'] == 'Pi':
     os.environ["SDL_VIDEODRIVER"] = "dummy"
     if config['DISPLAY'].get('FRAMEBUFFER'):
         os.environ["SDL_FBDEV"] = config['DISPLAY']['FRAMEBUFFER']
+elif HEADLESS:
+    os.environ["SDL_VIDEODRIVER"] = "dummy"
 else:
     if "SDL_VIDEODRIVER" in os.environ:
         del os.environ["SDL_VIDEODRIVER"]
@@ -1923,9 +1943,11 @@ State.NIGHT_PANEL = NightPanel(APP)
 if __name__ == '__main__':
 
     if '--help' in sys.argv:
-        print('usage: WeatherPiTFT.py [--help] [--screenshot]')
+        print('usage: WeatherPiTFT.py [--help] [--screenshot] [--config FILE] [--headless]')
         print('  --help         show this help message and exit')
         print('  --screenshot   save latest frame to logs/screenshot.png')
+        print('  --config FILE  use FILE instead of config.json')
+        print('  --headless     no window (dummy video driver), e.g. for tests')
         sys.exit()
 
     try:

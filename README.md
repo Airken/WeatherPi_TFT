@@ -407,6 +407,23 @@ sudo systemctl restart weatherpi          # after updating the code
 the service restarts the app automatically if it crashes (`Restart=always`).
 (the old init.d scripts `WeatherPiTFT.sh` / `PiButtons.sh` are still in the repo.)
 
+### run the tests
+
+the tests run headless (dummy video driver), use synthetic weather data and a test config
+(`tests/fixtures/test.config.json`), so they need no display, network or API key:
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+they cover the calendar rendering and holidays, layout constants, panels, night mode and the
+main loop driven by scripted touch gestures. GitHub Actions runs them on every push
+(`.github/workflows/tests.yml`).
+
+you can also start the app with another config or without a window:
+`./WeatherPiTFT.py --config my.config --headless`
+
 ### deploy from a development machine
 
 push the code straight to the Pi with git (no patches, no GitHub round trip):

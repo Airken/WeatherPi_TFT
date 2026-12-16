@@ -1,0 +1,59 @@
+{
+  "DISPLAY": {
+    "WIDTH": 320,
+    "HEIGHT": 480,
+    "USE_NATIVE": false,
+    "FPS": 30,
+    "AA": false,
+    "ANIMATION": false,
+    "FRAMEBUFFER": false,
+    "PWM": false,
+    "PWM_CLOCK": 100,
+    "PWM_DIMMED_DUTY": 25,
+    "PWM_DEFAULT_DUTY": 100,
+    "SHOW_FPS": false,
+    "SHOW_API_STATS": false,
+    "MOUSE": false,
+    "GRID_SIZE": false,
+    "PRECIP_ANIMATION": false
+  },
+  "LATITUDE": 0.0,
+  "LONGITUDE": 0.0,
+  "CITY_NAME": "Test City",
+  "OPENWEATHERMAP_API_KEY": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "OPEN_METEO_MODELS": "best_match",
+  "DYNAMIC_THEME": false,
+  "DAY_THEME": "example.theme",
+  "NIGHT_THEME": "darcula.theme",
+  "LOCALE": {
+    "ISO": "en_GB",
+    "RAIN_STR": "Rain",
+    "SNOW_STR": "Snow",
+    "PRECIP_STR": "Precipitation",
+    "METRIC": true
+  },
+  "THEME": "example.theme",
+  "TIMER": {
+    "UPDATE": 420,
+    "RELOAD": 60
+  },
+  "CALENDAR": {
+    "COUNTRY": "TW",
+    "FIRST_WEEKDAY": 6,
+    "FOLLOW_THEME": true,
+    "IDLE_RETURN": true,
+    "UPCOMING_DAYS": 30,
+    "HOLIDAYS": {}
+  },
+  "NIGHT_MODE": {
+    "ENABLED": false,
+    "START": "23:00",
+    "END": "07:00",
+    "BRIGHTNESS": 5,
+    "WAKE_SECONDS": 30
+  },
+  "LAYOUT": {
+    "CITY": "hero_below"
+  },
+  "ENV": "Sim"
+}

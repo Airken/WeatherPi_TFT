@@ -97,3 +97,4 @@ ENV/
 # Local configuration (contains API keys)
 /my.config
 /my.theme
+/.pytest_cache/
