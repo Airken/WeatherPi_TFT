@@ -1,0 +1,51 @@
+"""Monthly calendar panel (rendering lives in calendar_panel.CalendarPanel)."""
+from __future__ import annotations
+
+import datetime
+
+from . import Panel
+
+
+class CalendarView(Panel):
+    name = "calendar"
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.offset = 0          # months relative to the current month
+        self.last_date = None    # date of the last render (redraw after midnight)
+
+    @property
+    def idle_return(self) -> bool:
+        return self.app.State.CALENDAR.idle_return
+
+    def render(self, img, draw) -> None:
+        a = self.app
+        today = datetime.date.today()
+        year, month = a.shift_month(today.year, today.month, self.offset)
+        try:
+            a.State.CALENDAR.render(img, year, month, today=today, theme_bg=a.BACKGROUND,
+                                    theme_text=a.MAIN_FONT_COLOR, theme_muted=a.MUTED_COLOR)
+        except Exception as e:
+            a.logger.warning(f"Calendar rendering failed: {e}")
+            a.DrawString(draw, "Calendar Unavailable", a.FONT_BIG_BOLD, a.RED, 100).center(1, 0)
+        self.last_date = today
+
+    def needs_redraw(self) -> bool:
+        return self.last_date is not None and self.last_date != datetime.date.today()
+
+    def on_leave(self) -> None:
+        self.offset = 0
+
+    def on_vertical_swipe(self, direction: int) -> bool:
+        self.offset += direction  # swipe up -> next month
+        self.app.logger.info(f"Calendar month offset: {self.offset}")
+        return True
+
+    def on_tap(self, pos) -> bool:
+        if self.offset != 0:     # tap: back to the current month
+            self.offset = 0
+            return True
+        return False
+
+    def on_idle(self) -> bool:
+        return self.on_tap(None)

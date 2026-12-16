@@ -47,5 +47,12 @@
       "2026-12-24": "Christmas Eve"
     },
     "UPCOMING_DAYS": 30
+  },
+  "NIGHT_MODE": {
+    "ENABLED": true,
+    "START": "23:00",
+    "END": "07:00",
+    "BRIGHTNESS": 5,
+    "WAKE_SECONDS": 30
   }
 }

@@ -52,6 +52,10 @@ import pygame.gfxdraw
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from calendar_panel import CalendarPanel, blend, is_dark, season_colors, shift_month
+from panels.calendar import CalendarView
+from panels.lcd import LcdPanel
+from panels.night import NightPanel
+from panels.weather import WeatherPanel
 
 try:
     from luma.core.device import linux_framebuffer
@@ -117,7 +121,7 @@ BLACK = DARK_GRAY = WHITE = RED = GREEN = BLUE = YELLOW = ORANGE = VIOLET = None
 BACKGROUND = MAIN_FONT_COLOR = MUTED_COLOR = INACTIVE_COLOR = COLOR_LIST = None
 ACCENT = ACCENT_TEXT = ACCENT_TINT = None
 ACCENT_MONTH = None
-FONT_TINY = FONT_SMALL = FONT_SMALL_BOLD = FONT_STD = FONT_STD_BOLD = FONT_BIG = FONT_BIG_BOLD = FONT_HUGE_BOLD = DATE_FONT = CLOCK_FONT = None
+TEMP_FONT = FONT_TINY = FONT_SMALL = FONT_SMALL_BOLD = FONT_STD = FONT_STD_BOLD = FONT_BIG = FONT_BIG_BOLD = FONT_HUGE_BOLD = DATE_FONT = CLOCK_FONT = None
 DATE_SIZE = CLOCK_SIZE = TINY_SIZE = SMALL_SIZE = STD_SIZE = BIG_SIZE = HUGE_SIZE = None
 
 
@@ -280,9 +284,15 @@ class State:
     JSON_DATA = {}
     DEVICE = None
     PWM = None
-    CURRENT_PANEL = 0
+    PANELS = []              # swipe rotation (panels/*.py), set at module end
+    NIGHT_PANEL = None
+    CURRENT_PANEL = 0        # index into PANELS
     MAX_PANELS = 3
     PANEL_WEATHER, PANEL_LCD, PANEL_CALENDAR = 0, 1, 2
+
+    # Night mode
+    NIGHT_ACTIVE = False
+    NIGHT_WAKE_UNTIL = 0     # pygame ticks until which a touch keeps the normal UI awake
     SWIPE_THRESHOLD = 50
     SWITCHING_INPUT = False
     HOVERED_BUTTON = None
@@ -297,7 +307,7 @@ class State:
     FINAL_IMG = None
     COMPOSITION_SURF = None
     WEATHER_SURF = None
-    WEATHER_SURF_PANEL = None  # panel the current WEATHER_SURF was rendered for
+    WEATHER_SURF_PANEL = None  # Panel object the current WEATHER_SURF was rendered for
     RENDER_LOCK = threading.RLock()
     DYNAMIC_SURF = None
     TIME_SURF = None
@@ -323,9 +333,7 @@ class State:
     ANIME_Y = 0
 
     # Calendar State
-    CALENDAR = None          # CalendarPanel instance
-    CAL_OFFSET = 0           # months relative to the current month
-    CAL_LAST_DATE = None     # last rendered date (redraw after midnight)
+    CALENDAR = None          # calendar_panel.CalendarPanel renderer (also used for holiday hints)
 
     # Startup
     STARTUP_ON_CALENDAR = False  # showing the calendar until the first fetch arrives
@@ -1285,190 +1293,12 @@ class Update(object):
         draw_status(img, 'path', RED if State.PATH_ERROR else GREEN, 0)
 
     @staticmethod
-    def _draw_hero_area(draw: ImageDraw.Draw, img: Image.Image, curr: dict, temp_unit: str) -> None:
-        """Draws the main weather icon, temperature and description as a centered block."""
-        temp_val = str(int(round(curr['temp'])))
-        desc_str = curr['weather']['description']
-
-        temp_w = draw.textlength(temp_val, font=TEMP_FONT)
-        unit_w = draw.textlength(temp_unit, font=FONT_BIG_BOLD)
-        desc_w = draw.textlength(desc_str, font=FONT_SMALL)
-        icon_px, gap = z(HERO_ICON_SIZE), z(14)
-        text_w = max(temp_w + z(4) + unit_w, desc_w)
-        start_x = max(z(MARGIN), (SURFACE_WIDTH - (icon_px + gap + text_w)) / 2)
-
-        paste_icon(img, State.WEATHER_ICON, start_x, z(HERO_Y), HERO_ICON_SIZE, shadow=True)
-        tx = start_x + icon_px + gap
-        draw.text((tx, z(HERO_Y + 58)), temp_val, font=TEMP_FONT, fill=ORANGE, anchor="ls")
-        draw.text((tx + temp_w + z(4), z(HERO_Y + 8)), temp_unit, font=FONT_BIG_BOLD, fill=ORANGE, anchor="lt")
-        draw.text((tx, z(HERO_Y + 76)), desc_str, font=FONT_SMALL, fill=ACCENT_TEXT, anchor="lm")
-
-    @staticmethod
-    def _draw_stat(draw, img, x, y, icon, value, color=None, unit=None, icon_fill=None, angle=None) -> float:
-        """Draws one 'icon + value [unit]' cell centered on line y. Returns the value's right edge."""
-        paste_icon(img, icon, z(x), z(y) - z(STATS_ICON_SIZE) / 2, STATS_ICON_SIZE, fill=icon_fill, angle=angle)
-        vx = z(x + STATS_ICON_SIZE + 6)
-        draw.text((vx, z(y)), value, font=FONT_STD_BOLD, fill=color or MAIN_FONT_COLOR, anchor="lm")
-        right = vx + draw.textlength(value, font=FONT_STD_BOLD)
-        if unit:
-            draw.text((right + z(2), z(y + 2)), unit, font=FONT_TINY, fill=MUTED_COLOR, anchor="lm")
-        return right
-
-    @staticmethod
-    def _draw_stats_grid(draw: ImageDraw.Draw, img: Image.Image, curr: dict, daily: list, temp_unit: str) -> None:
-        """Draws the 3x2 grid of weather statistics."""
-        c1, c2, c3 = 12, 118, 222
-        y1, y2 = STATS_Y, STATS_Y + STATS_ROW_H
-
-        # Row 1: Humidity | Rain probability | Air quality
-        Update._draw_stat(draw, img, c1, y1, 'humidity', f"{int(curr['rh'])}%", BLUE)
-        pop_icon = 'precipsnow' if State.PRECIP_TYPE == config['LOCALE']['SNOW_STR'] else 'preciprain'
-        rain_right = Update._draw_stat(draw, img, c2, y1, pop_icon, f"{daily[0]['pop']}%", BLUE, icon_fill=BLUE)
-        air = State.JSON_DATA.get('air', {})
-        Update._draw_level(draw, c3, y1, "AQI", air.get('aqi'), aqi_color)
-
-        # Optional precipitation particles next to the rain value
-        State.ANIME_X = int(rain_right / ZOOM + 6)
-        State.ANIME_Y = y1 - 12
-
-        # Row 2: Wind | Feels like | UV index (today's max)
-        speed_unit = 'km/h' if METRIC else 'mph'
-        Update._draw_stat(draw, img, c1, y2, 'arrow', f"{curr['wind_cdir']} {int(round(curr['wind_spd']))}",
-                          unit=speed_unit, icon_fill=MUTED_COLOR, angle=wind_arrow_angle(curr['wind_cdir']))
-        draw.text((z(c2), z(y2)), "Feels", font=FONT_TINY, fill=MUTED_COLOR, anchor="lm")
-        draw.text((z(c2) + draw.textlength("Feels ", font=FONT_TINY), z(y2)),
-                  f"{int(round(curr['app_temp']))}°", font=FONT_STD_BOLD, fill=ORANGE, anchor="lm")
-        Update._draw_level(draw, c3, y2, "UV", daily[0].get('uv_max'), uv_color)
-
-    @staticmethod
-    def _draw_level(draw, x, y, label, value, color_fn) -> None:
-        """'LABEL value' cell where the value is coloured by its severity level."""
-        draw.text((z(x), z(y)), label, font=FONT_TINY, fill=MUTED_COLOR, anchor="lm")
-        vx = z(x) + draw.textlength(label + " ", font=FONT_TINY)
-        if value is None:
-            draw.text((vx, z(y)), "--", font=FONT_STD_BOLD, fill=MUTED_COLOR, anchor="lm")
-            return
-        v = int(round(value))
-        draw.text((vx, z(y)), str(v), font=FONT_STD_BOLD, fill=color_fn(v), anchor="lm")
-
-    @staticmethod
-    def _draw_hourly(draw: ImageDraw.Draw, img: Image.Image, hourly: list, sun_times: tuple = None) -> None:
-        """Draws the next-12h chart: temperature line over precipitation-probability bars."""
-        now = time.time()
-        points = [h for h in hourly if h.get('ts', 0) >= now - 3600][:HOURLY_HOURS + 1]
-        if len(points) < 2:
-            return
-
-        x0, x1 = z(22), SURFACE_WIDTH - z(14)
-        y0 = z(HOURLY_Y)
-        top, bot = z(HOURLY_Y + 26), z(HOURLY_Y + HOURLY_H - 16)
-        step = (x1 - x0) / (len(points) - 1)
-        bar_color = blend(BLUE, BACKGROUND, 0.45)
-
-        # Legend
-        draw.text((z(12), y0), "Next 12h", font=FONT_TINY, fill=MUTED_COLOR, anchor="lt")
-        lx = z(82)
-        draw.rectangle([lx, y0 + z(2), lx + z(8), y0 + z(10)], fill=bar_color)
-        draw.text((lx + z(12), y0), "rain %", font=FONT_TINY, fill=BLUE, anchor="lt")
-        lx += z(70)
-        draw.line([lx, y0 + z(6), lx + z(10), y0 + z(6)], fill=ORANGE, width=max(1, z(2)))
-        draw.text((lx + z(14), y0), "temp", font=FONT_TINY, fill=ORANGE, anchor="lt")
-
-        # Sunrise / sunset (moved here from the stats grid)
-        if sun_times:
-            sunrise, sunset = sun_times
-            rx = SURFACE_WIDTH - z(12)
-            draw.text((rx, y0), sunset, font=FONT_TINY, fill=MAIN_FONT_COLOR, anchor="rt")
-            rx -= draw.textlength(sunset, font=FONT_TINY) + z(15)
-            paste_icon(img, 'sunset', rx, y0 - z(1), 13)
-            rx -= z(6)
-            draw.text((rx, y0), sunrise, font=FONT_TINY, fill=MAIN_FONT_COLOR, anchor="rt")
-            rx -= draw.textlength(sunrise, font=FONT_TINY) + z(15)
-            paste_icon(img, 'sunrise', rx, y0 - z(1), 13)
-
-        # Precipitation bars
-        for i, h in enumerate(points):
-            x = x0 + i * step
-            bh = (bot - top) * (h.get('pop') or 0) / 100
-            if bh > 0:
-                draw.rectangle([x - z(4), bot - bh, x + z(4), bot], fill=bar_color)
-
-        # Temperature line
-        temps = [h['temp'] for h in points]
-        tmin, tmax = min(temps) - 1, max(temps) + 1
-        pts = [(x0 + i * step, bot - (t - tmin) / (tmax - tmin) * (bot - top)) for i, t in enumerate(temps)]
-        draw.line(pts, fill=ORANGE, width=max(1, z(2)))
-        last = len(temps) - 1
-        for i in sorted({0, temps.index(min(temps)), temps.index(max(temps)), last}):
-            x, y = pts[i]
-            draw.ellipse([x - z(2), y - z(2), x + z(2), y + z(2)], fill=ORANGE)
-            draw.text((x, y - z(4)), f"{int(round(temps[i]))}°", font=FONT_TINY, fill=ORANGE, anchor="mb")
-
-        # Hour labels
-        for i in range(0, len(points), 3):
-            label = time.strftime('%H', time.localtime(points[i]['ts']))
-            draw.text((x0 + i * step, bot + z(3)), label, font=FONT_TINY, fill=MUTED_COLOR, anchor="mt")
-
-    @staticmethod
-    def _draw_forecast(draw: ImageDraw.Draw, img: Image.Image, daily: list) -> None:
-        """Draws the multi-day weather forecast (tomorrow onwards)."""
-        df_forecast = theme["DATE_FORMAT"]["FORECAST_DAY"]
-        days = daily[1:FORECAST_DAYS + 1]
-        if not days:
-            return
-        col_w = SURFACE_WIDTH / len(days)
-        icon_px = z(FORECAST_ICON_SIZE)
-        for i, d in enumerate(days):
-            cx = col_w * i + col_w / 2
-            ts = convert_timestamp(time.mktime(time.strptime(d['datetime'], '%Y-%m-%d')), df_forecast)
-            min_max = f"{int(round(d['low_temp']))}|{int(round(d['high_temp']))}"
-            draw.text((cx, z(FORECAST_Y)), ts, font=FONT_STD_BOLD, fill=MAIN_FONT_COLOR, anchor="mt")
-            paste_icon(img, d['weather']['icon'], cx - icon_px / 2, z(FORECAST_Y + 21), FORECAST_ICON_SIZE, shadow=True)
-            draw.text((cx, z(FORECAST_Y + 22) + icon_px), min_max, font=FONT_STD_BOLD, fill=ORANGE, anchor="mt")
-
-    @staticmethod
-    def _draw_lcd_control_panel(draw: ImageDraw.Draw) -> None:
-        """Draws the LCD input selection interface."""
-        DrawString(draw, "LCD Input Control", FONT_BIG_BOLD, MAIN_FONT_COLOR, HEADER_Y).center(1, 0)
-        if State.SWITCHING_INPUT:
-            DrawString(draw, "Switching Input...", FONT_BIG_BOLD, ORANGE, 170).center(1, 0)
-        else:
-            btns = ["HDMI", "DP", "USB-C"]
-            header_space, footer_space = 80, 80
-            btn_h = (SURFACE_HEIGHT - header_space - footer_space) // len(btns)
-            for i, txt in enumerate(btns):
-                y_t = header_space + (i * btn_h)
-                box = [20, y_t + 5, SURFACE_WIDTH - 20, y_t + btn_h - 5]
-                if State.HOVERED_BUTTON == i:
-                    draw.rounded_rectangle(box, radius=z(12), fill=ACCENT)
-                elif State.LAST_INPUT_INDEX == i:
-                    draw.rounded_rectangle(box, radius=z(12), outline=ACCENT_TEXT, width=3)
-
-                text_color = WHITE if State.HOVERED_BUTTON == i else MAIN_FONT_COLOR
-                draw.text((SURFACE_WIDTH // 2, y_t + btn_h // 2), txt, font=FONT_HUGE_BOLD, fill=text_color, anchor="mm")
-
-
-    @staticmethod
-    def _draw_calendar_panel(img: Image.Image) -> None:
-        """Draws the monthly calendar (see calendar_panel.py)."""
-        today = datetime.date.today()
-        year, month = shift_month(today.year, today.month, State.CAL_OFFSET)
-        try:
-            State.CALENDAR.render(img, year, month, today=today,
-                                  theme_bg=BACKGROUND, theme_text=MAIN_FONT_COLOR,
-                                  theme_muted=MUTED_COLOR)
-        except Exception as e:
-            logger.warning(f"Calendar rendering failed: {e}")
-            DrawString(ImageDraw.Draw(img), "Calendar Unavailable", FONT_BIG_BOLD, RED, 100).center(1, 0)
-        State.CAL_LAST_DATE = today
-
-    @staticmethod
-    def _draw_footer(draw: ImageDraw.Draw, panel: int) -> None:
+    def _draw_footer(draw: ImageDraw.Draw, panel) -> None:
         """Draws the footer: page dots, IP address (small, centered); status icons are drawn separately."""
         dot_y, dot_spacing, start_x = z(STATUS_AXIS_Y + 6), z(14), z(18)
         r = z(3)
-        for i in range(State.MAX_PANELS):
-            color = MAIN_FONT_COLOR if i == panel else INACTIVE_COLOR
+        for i, p in enumerate(State.PANELS):
+            color = MAIN_FONT_COLOR if p is panel else INACTIVE_COLOR
             cx = start_x + i * dot_spacing
             draw.ellipse([cx - r, dot_y - r, cx + r, dot_y + r], fill=color)
 
@@ -1490,11 +1320,11 @@ class Update(object):
         during a slow render showed the clock over the calendar.
         """
         with State.RENDER_LOCK:
-            return Update._create_surface(State.CURRENT_PANEL)
+            return Update._create_surface(current_panel())
 
     @staticmethod
-    def _create_surface(panel: int) -> Image.Image:
-        if not State.JSON_DATA and panel != State.PANEL_CALENDAR: return
+    def _create_surface(panel) -> Image.Image:
+        if panel is None or not panel.available(): return
 
         # Handle Dynamic Theme Switching
         if config.get('DYNAMIC_THEME'):
@@ -1516,41 +1346,11 @@ class Update(object):
 
         if GRID_SIZE: draw_grid(new_img)
 
-        # 1. Status Indicators
-        Update._draw_status_indicators(new_img)
+        panel.render(new_img, draw)
 
-        if panel == State.PANEL_WEATHER:
-            # --- Panel 0: Modern Dashboard Layout ---
-            try:
-                curr, daily = State.JSON_DATA['current']['data'][0], State.JSON_DATA['daily']['data']
-                temp_unit = '°C' if METRIC else '°F'
-
-                # Header: City (clock, date, moon and holiday hint live in the time layer)
-                draw.text((SURFACE_WIDTH / 2, z(TITLE_Y)), curr['city_name'], font=FONT_STD_BOLD,
-                          fill=ACCENT_TEXT, anchor="mm")
-
-                Update._draw_hero_area(draw, new_img, curr, temp_unit)
-                Update._draw_stats_grid(draw, new_img, curr, daily, temp_unit)
-                df_sun = theme["DATE_FORMAT"]["SUNRISE_SUNSET"]
-                sun_times = (convert_timestamp(daily[0]['sunrise_ts'], df_sun),
-                             convert_timestamp(daily[0]['sunset_ts'], df_sun))
-                Update._draw_hourly(draw, new_img, State.JSON_DATA.get('hourly', {}).get('data', []), sun_times)
-                Update._draw_forecast(draw, new_img, daily)
-
-            except Exception as e:
-                logger.warning(f"Weather rendering failed: {e}")
-                DrawString(draw, "Weather Data Unavailable", FONT_BIG_BOLD, RED, 100).center(1, 0)
-
-        elif panel == State.PANEL_LCD:
-            # --- Panel 1: LCD Input Control ---
-            Update._draw_lcd_control_panel(draw)
-
-        elif panel == State.PANEL_CALENDAR:
-            # --- Panel 2: Monthly Calendar ---
-            Update._draw_calendar_panel(new_img)
-
-        # 2. Footer
-        Update._draw_footer(draw, panel)
+        if panel.chrome:
+            Update._draw_status_indicators(new_img)
+            Update._draw_footer(draw, panel)
 
         State.WEATHER_SURF, State.WEATHER_SURF_PANEL, State.WEATHER_DIRTY = new_img, panel, True
         State.THREADS = [t for t in State.THREADS if t.is_alive()]
@@ -1604,14 +1404,15 @@ class Update(object):
             if (State.JSON_DATA and not State.USER_INTERACTED
                     and State.CURRENT_PANEL == State.PANEL_CALENDAR):
                 logger.info('Startup: weather data ready, switching to weather panel')
-                State.CURRENT_PANEL = State.PANEL_WEATHER
-                Update.create_surface()
+                switch_panel(State.PANEL_WEATHER)
 
 
 def get_brightness():
     current_time = time.time()
     current_time = int(convert_timestamp(current_time, '%H'))
 
+    if State.NIGHT_ACTIVE:
+        return config.get('NIGHT_MODE', {}).get('BRIGHTNESS', 5)
     return PWM_DIMMED_DUTY if current_time >= 20 or current_time <= 5 else PWM_DEFAULT_DUTY
 
 
@@ -1820,6 +1621,80 @@ def draw_event(color=RED) -> None:
     DrawImage(State.MOUSE_SURF, images['circle'], size=size, fillcolor=color).draw_absolut_position(new_pos)
 
 
+# --- Panels & night mode -----------------------------------------------------
+def current_panel():
+    """The panel to render: the night panel while night mode is active, else the rotation panel."""
+    if State.NIGHT_ACTIVE and State.NIGHT_PANEL:
+        return State.NIGHT_PANEL
+    if not State.PANELS:
+        return None
+    return State.PANELS[State.CURRENT_PANEL % len(State.PANELS)]
+
+
+def switch_panel(index: int) -> None:
+    """Makes rotation panel ``index`` visible (calls on_leave/on_enter) and re-renders."""
+    index %= len(State.PANELS)
+    if index != State.CURRENT_PANEL:
+        State.PANELS[State.CURRENT_PANEL].on_leave()
+        State.CURRENT_PANEL = index
+        State.PANELS[index].on_enter()
+        logger.info(f"Panel changed to {State.PANELS[index].name}")
+    Update.create_surface()
+
+
+def _parse_hhmm(value: str) -> int:
+    h, m = str(value).split(':')
+    return int(h) * 60 + int(m)
+
+
+def night_window_active(now: datetime.datetime = None) -> bool:
+    """True if NIGHT_MODE is enabled and ``now`` is within START..END (may wrap midnight)."""
+    cfg = config.get('NIGHT_MODE', {})
+    if not cfg.get('ENABLED', False):
+        return False
+    now = now or datetime.datetime.now()
+    try:
+        start, end = _parse_hhmm(cfg.get('START', '23:00')), _parse_hhmm(cfg.get('END', '07:00'))
+    except ValueError:
+        logger.warning("Invalid NIGHT_MODE START/END, expected HH:MM")
+        return False
+    t = now.hour * 60 + now.minute
+    return start <= t < end if start <= end else (t >= start or t < end)
+
+
+def set_backlight(duty) -> None:
+    if State.PWM:
+        try:
+            State.PWM.change_duty_cycle(duty)
+        except Exception as e:
+            logger.warning(f"Backlight change failed: {e}")
+
+
+def wake_from_night() -> None:
+    """Touch during night mode: show the normal UI for WAKE_SECONDS."""
+    wake_s = int(config.get('NIGHT_MODE', {}).get('WAKE_SECONDS', 30))
+    State.NIGHT_WAKE_UNTIL = pygame.time.get_ticks() + wake_s * 1000
+
+
+def update_night_mode() -> None:
+    """Enters/leaves night mode when the time window or wake period changes."""
+    active = night_window_active() and pygame.time.get_ticks() >= State.NIGHT_WAKE_UNTIL
+    if active == State.NIGHT_ACTIVE:
+        return
+    State.NIGHT_ACTIVE = active
+    if active:
+        logger.info("Night mode on")
+        State.PANELS[State.CURRENT_PANEL].on_leave()
+        State.CURRENT_PANEL = State.PANEL_WEATHER  # wake up on the home panel
+        State.NIGHT_PANEL.on_enter()
+    else:
+        logger.info("Night mode off")
+        State.NIGHT_PANEL.on_leave()
+        State.PANELS[State.CURRENT_PANEL].on_enter()
+    set_backlight(get_brightness())
+    Update.create_surface()
+
+
 def loop() -> None:
     if INPUT_DEVICE:
         raw_input = RawInputHandler(INPUT_DEVICE)
@@ -1838,33 +1713,37 @@ def loop() -> None:
 
     swipe_start_pos = None
     swipe_start_time = 0
+    DRAG_THRESHOLD = 20
+    IDLE_TIMEOUT_MS = 60000
 
-    # Idle timer for Panel 1
     last_interaction_time = pygame.time.get_ticks()
 
-    while running:
-        # Check idle timeout (60 seconds)
-        # (not while waiting for the first weather data: the weather panel would be empty)
-        if State.CURRENT_PANEL != 0 and State.JSON_DATA and not State.STARTUP_ON_CALENDAR:
-            if pygame.time.get_ticks() - last_interaction_time > 60000:
-                if State.CURRENT_PANEL == State.PANEL_CALENDAR and not State.CALENDAR.idle_return:
-                    # Stay on the calendar, but snap back to the current month
-                    if State.CAL_OFFSET != 0:
-                        State.CAL_OFFSET = 0
-                        Update.create_surface()
-                    last_interaction_time = pygame.time.get_ticks()
-                else:
-                    logger.info("Panel idle timeout reached. Switching back to Weather Panel.")
-                    State.CURRENT_PANEL = 0
-                    State.CAL_OFFSET = 0
-                    Update.create_surface()
+    def to_surface(pos):
+        return (pos[0] - FIT_SCREEN[0], pos[1] - FIT_SCREEN[1])
 
-        # Redraw the calendar after midnight so "today" stays correct
-        if State.CURRENT_PANEL == State.PANEL_CALENDAR and State.CAL_LAST_DATE != datetime.date.today():
+    while running:
+        update_night_mode()
+        panel = current_panel()
+
+        # Idle timeout: return to the home panel (or let the panel reset itself).
+        # Not while waiting for the first weather data: the weather panel would be empty.
+        if (not State.NIGHT_ACTIVE and State.CURRENT_PANEL != State.PANEL_WEATHER
+                and State.JSON_DATA and not State.STARTUP_ON_CALENDAR
+                and pygame.time.get_ticks() - last_interaction_time > IDLE_TIMEOUT_MS):
+            last_interaction_time = pygame.time.get_ticks()
+            if panel.idle_return:
+                logger.info("Panel idle timeout reached. Switching back to Weather Panel.")
+                switch_panel(State.PANEL_WEATHER)
+            elif panel.on_idle():
+                Update.create_surface()
+
+        # Panel-driven redraws (date change, night clock minute, ...)
+        if panel is not None and panel.needs_redraw():
             Update.create_surface()
 
         any_dirty = False
-
+        shown = State.WEATHER_SURF_PANEL
+        chrome = shown is None or shown.chrome
 
         # 1. Update Weather Layer (if dirty)
         if State.WEATHER_DIRTY:
@@ -1873,31 +1752,32 @@ def loop() -> None:
             State.WEATHER_DIRTY = False
             any_dirty = True
 
-        # 2. Update Dynamic Layer (Statusbar, Particles, FPS)
-        dynamic_changed = draw_statusbar()
+        # 2. Update Dynamic Layer (Statusbar, Particles, FPS) - only on panels with chrome
+        if chrome:
+            dynamic_changed = draw_statusbar()
 
-        if SHOW_FPS:
-            draw_fps()
-            dynamic_changed = True
+            if SHOW_FPS:
+                draw_fps()
+                dynamic_changed = True
 
-        if ANIMATION and State.PARTICLES and State.CURRENT_PANEL == State.PANEL_WEATHER:
-            State.PARTICLES.move(State.DYNAMIC_SURF, State.PARTICLE_LIST)
-            dynamic_changed = True
+            if ANIMATION and State.PARTICLES and shown is State.PANELS[State.PANEL_WEATHER]:
+                State.PARTICLES.move(State.DYNAMIC_SURF, State.PARTICLE_LIST)
+                dynamic_changed = True
 
-        if dynamic_changed:
-            any_dirty = True
+            if dynamic_changed:
+                any_dirty = True
 
         # 3. Update Time Layer
-        time_changed = draw_time_layer()
-        if time_changed:
+        if draw_time_layer():
             any_dirty = True
 
         # 4. Recompose if anything changed
         if any_dirty:
             # Use pre-allocated composition_surf to avoid per-frame allocations
             State.COMPOSITION_SURF.paste(State.DISPLAY_SURF, (0, 0))
-            State.COMPOSITION_SURF.paste(State.DYNAMIC_SURF, (0, 0), State.DYNAMIC_SURF)
-            if State.WEATHER_SURF_PANEL == State.PANEL_WEATHER:
+            if chrome:
+                State.COMPOSITION_SURF.paste(State.DYNAMIC_SURF, (0, 0), State.DYNAMIC_SURF)
+            if shown is not None and shown.shows_clock:
                 State.COMPOSITION_SURF.paste(State.TIME_SURF, (0, 0), State.TIME_SURF)
 
             # Re-blit to final_img
@@ -1936,21 +1816,8 @@ def loop() -> None:
 
             elif event.type == pygame.MOUSEMOTION:
                 last_interaction_time = pygame.time.get_ticks()
-                if State.CURRENT_PANEL == 1:
-                    sy = (event.pos[1] - FIT_SCREEN[1])
-                    new_hover = None
-                    available_height = SURFACE_HEIGHT - 80
-                    btn_h = available_height // 3
-                    if 40 * ZOOM < sy < (40 + btn_h) * ZOOM:
-                        new_hover = 0
-                    elif (40 + btn_h) * ZOOM < sy < (40 + 2 * btn_h) * ZOOM:
-                        new_hover = 1
-                    elif (40 + 2 * btn_h) * ZOOM < sy < (40 + 3 * btn_h) * ZOOM:
-                        new_hover = 2
-
-                    if new_hover != State.HOVERED_BUTTON:
-                        State.HOVERED_BUTTON = new_hover
-                        Update.create_surface()
+                if current_panel().on_hover(to_surface(event.pos)):
+                    Update.create_surface()
 
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 last_interaction_time = pygame.time.get_ticks()
@@ -1958,64 +1825,37 @@ def loop() -> None:
                 logger.info(f"Pygame received MOUSEBUTTONDOWN: button={event.button}, pos={event.pos}")
                 swipe_start_pos = event.pos
                 swipe_start_time = pygame.time.get_ticks()
+                if State.NIGHT_ACTIVE or night_window_active():
+                    wake_from_night()  # any touch wakes / keeps the normal UI awake
                 draw_event()
 
             elif event.type == pygame.MOUSEBUTTONUP:
                 last_interaction_time = pygame.time.get_ticks()
                 logger.info(f"Pygame received MOUSEBUTTONUP: button={event.button}, pos={event.pos}")
-                if swipe_start_pos:
-                    duration = pygame.time.get_ticks() - swipe_start_time
-                    dx = event.pos[0] - swipe_start_pos[0]
-                    dy = event.pos[1] - swipe_start_pos[1]
-                    dist_sq = dx*dx + dy*dy
+                if not swipe_start_pos:
+                    continue
+                if State.NIGHT_ACTIVE:
+                    swipe_start_pos = None  # the touch only wakes the screen
+                    continue
 
-                    DRAG_THRESHOLD = 20
+                duration = pygame.time.get_ticks() - swipe_start_time
+                dx = event.pos[0] - swipe_start_pos[0]
+                dy = event.pos[1] - swipe_start_pos[1]
+                panel = current_panel()
 
-                    if abs(dx) > State.SWIPE_THRESHOLD and abs(dx) > abs(dy):
-                        if dx > 0: # Swipe Right -> Previous Panel
-                            State.CURRENT_PANEL = (State.CURRENT_PANEL - 1) % State.MAX_PANELS
-                        else: # Swipe Left -> Next Panel
-                            State.CURRENT_PANEL = (State.CURRENT_PANEL + 1) % State.MAX_PANELS
-
-                        logger.info(f"Panel changed to {State.CURRENT_PANEL}")
-
-                        # If switching to LCD panel, refresh physical input state
-                        if State.CURRENT_PANEL == 1:
-                            val = get_physical_monitor_input_value()
-                            if val is not None:
-                                for i, inp in enumerate(MONITOR_INPUTS):
-                                    if inp['value'] == val:
-                                        State.LAST_INPUT_INDEX = i
-                                        State.HOVERED_BUTTON = i
-                                        break
-
+                if abs(dx) > State.SWIPE_THRESHOLD and abs(dx) > abs(dy):
+                    # Swipe right -> previous panel, swipe left -> next panel
+                    switch_panel(State.CURRENT_PANEL + (-1 if dx > 0 else 1))
+                elif abs(dy) > State.SWIPE_THRESHOLD and abs(dy) > abs(dx):
+                    if panel.on_vertical_swipe(1 if dy < 0 else -1):
                         Update.create_surface()
-                    elif (State.CURRENT_PANEL == State.PANEL_CALENDAR
-                          and abs(dy) > State.SWIPE_THRESHOLD and abs(dy) > abs(dx)):
-                        # Calendar: swipe up -> next month, swipe down -> previous month
-                        State.CAL_OFFSET += 1 if dy < 0 else -1
-                        logger.info(f"Calendar month offset: {State.CAL_OFFSET}")
-                        Update.create_surface()
-                    elif dist_sq < DRAG_THRESHOLD * DRAG_THRESHOLD: # It's a clean tap/click
-                        if duration <= 500:
-                            if State.CURRENT_PANEL == State.PANEL_CALENDAR:
-                                # Tap: jump back to the current month
-                                if State.CAL_OFFSET != 0:
-                                    State.CAL_OFFSET = 0
-                                    Update.create_surface()
-                            elif State.CURRENT_PANEL == 1:
-                                sy = (event.pos[1] - FIT_SCREEN[1])
-                                available_height = SURFACE_HEIGHT - 80
-                                btn_h = available_height // 3
-                                if 40 * ZOOM < sy < (40 + btn_h) * ZOOM:
-                                    switch_monitor_input(0) # HDMI
-                                elif (40 + btn_h) * ZOOM < sy < (40 + 2 * btn_h) * ZOOM:
-                                    switch_monitor_input(1) # DP
-                                elif (40 + 2 * btn_h) * ZOOM < sy < (40 + 3 * btn_h) * ZOOM:
-                                    switch_monitor_input(2) # USB-C
-                        else:
-                            logger.info(f"Click ignored (Long Press). Duration {duration}ms is > 500ms.")
-                    swipe_start_pos = None
+                elif dx * dx + dy * dy < DRAG_THRESHOLD * DRAG_THRESHOLD:  # clean tap
+                    if duration <= 500:
+                        if panel.on_tap(to_surface(event.pos)):
+                            Update.create_surface()
+                    else:
+                        logger.info(f"Click ignored (Long Press). Duration {duration}ms is > 500ms.")
+                swipe_start_pos = None
 
             elif event.type == pygame.KEYDOWN:
                 last_interaction_time = pygame.time.get_ticks()
@@ -2032,6 +1872,14 @@ def loop() -> None:
         clock.tick(TARGET_FPS)
 
     quit_all()
+
+
+# Panels (see panels/__init__.py). Order = swipe order; index constants in State.
+APP = sys.modules[__name__]
+State.PANELS = [WeatherPanel(APP), LcdPanel(APP), CalendarView(APP)]
+State.MAX_PANELS = len(State.PANELS)
+State.NIGHT_PANEL = NightPanel(APP)
+
 
 if __name__ == '__main__':
 

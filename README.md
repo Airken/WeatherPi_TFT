@@ -302,6 +302,28 @@ WeatherPiTFT now uses [Open-Meteo](https://open-meteo.com/), which is free for n
 * the `UPDATE` timer defines how often the API will be called in seconds.
 * `RELOAD` defines who often the information on the display will be updated 
 
+#### night mode
+```
+  "NIGHT_MODE": {
+    "ENABLED": true,
+    "START": "23:00",
+    "END": "07:00",
+    "BRIGHTNESS": 5,
+    "WAKE_SECONDS": 30
+  },
+```
+* between `START` and `END` (may wrap midnight) the screen shows a dim big clock without status bar, and the PWM backlight (if configured) is set to `BRIGHTNESS`
+* any touch shows the normal UI for `WAKE_SECONDS`, then it returns to the night clock
+* optional `"COLOR": [r, g, b]` for the night clock text
+
+#### air quality and UV
+the weather page shows the current US AQI (Open-Meteo air-quality API, no key needed) and today's max UV index, coloured by level (AQI: good / moderate / unhealthy for sensitive groups / unhealthy / very unhealthy / hazardous; UV: WHO low ... extreme)
+
+#### panels (for developers)
+every screen is a class in `panels/` (`weather.py`, `lcd.py`, `calendar.py`, `night.py`) derived from `panels.Panel`.
+The main program handles display, compositing and gestures and calls the panel's `render()`, `on_tap()`, `on_vertical_swipe()`, `on_hover()`, `on_enter()/on_leave()`, `needs_redraw()`.
+To add a screen, create a new module with a `Panel` subclass and add it to `State.PANELS` at the end of `WeatherPiTFT.py` (list order = swipe order). See the docstring in `panels/__init__.py`.
+
 #### calendar panel
 Swipe left from the LCD input panel (or right from the weather panel) to show a monthly calendar.
 Swipe **up/down** to change the month, **tap** to jump back to the current month.
