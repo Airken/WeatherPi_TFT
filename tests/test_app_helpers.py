@@ -155,3 +155,45 @@ def test_lazy_icons_pick_resolution(app):
     assert big.use_hires
     assert 256 < max(big["c01d"].size) <= 400
     assert "hires" not in small and "hires" not in big         # directory is not an icon
+
+
+# --- current conditions: Open-Meteo + OpenWeatherMap fusion ----------------------------
+def _om(code=3, precip=0.0, is_day=1):
+    return {
+        'current': {'temperature_2m': 18.6, 'relative_humidity_2m': 90, 'apparent_temperature': 18.0,
+                    'is_day': is_day, 'weather_code': code, 'wind_speed_10m': 10, 'wind_direction_10m': 90,
+                    'precipitation': precip},
+        'daily': {'time': ['2026-12-19'], 'weather_code': [61], 'temperature_2m_max': [20],
+                  'temperature_2m_min': [15], 'sunrise': ['2026-12-19T06:30'], 'sunset': ['2026-12-19T17:08'],
+                  'precipitation_probability_max': [100], 'precipitation_sum': [20], 'snowfall_sum': [0],
+                  'uv_index_max': [1]},
+        'hourly': {'time': [], 'temperature_2m': [], 'precipitation_probability': []},
+    }
+
+
+def _owm(main="Clouds", desc="broken clouds", rain=None):
+    d = {'name': 'New Taipei City', 'main': {'temp': 18.65, 'humidity': 91, 'feels_like': 18.4},
+         'wind': {'speed': 4.7, 'deg': 110}, 'weather': [{'main': main, 'description': desc}]}
+    if rain:
+        d['rain'] = {'1h': rain}
+    return d
+
+
+def _current(app, om, owm):
+    return app.Update.transform_hybrid_data(om, owm)['current']['data'][0]
+
+
+def test_open_meteo_rain_overrides_dry_owm(app):
+    c = _current(app, _om(code=80, precip=0.5), _owm())          # the 2026-12-19 case
+    assert c['weather']['icon'] == 'r04d' and c['precip'] == 0.5
+    assert c['temp'] == 18.65                                      # other values still from OWM
+
+
+def test_owm_kept_when_both_dry_or_owm_wet(app):
+    assert _current(app, _om(code=3), _owm())['weather']['description'] == 'Broken clouds'
+    c = _current(app, _om(code=80, precip=0.5), _owm("Rain", "light rain", rain=0.3))
+    assert c['weather']['description'] == 'Light rain' and c['precip'] == 0.3
+
+
+def test_open_meteo_only_without_owm(app):
+    assert _current(app, _om(code=61, precip=1.0), None)['weather']['icon'] == 'r01d'

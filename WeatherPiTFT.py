@@ -266,6 +266,9 @@ WMO_MAPPING = {
     99: ("t05", "Thunderstorm with heavy hail"),
 }
 
+# WMO codes that mean precipitation (drizzle, rain, snow, showers, thunderstorm)
+PRECIP_WMO_CODES = {51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 71, 73, 75, 77, 80, 81, 82, 85, 86, 95, 96, 99}
+
 # OpenWeatherMap Condition Codes Mapping
 # https://openweathermap.org/weather-conditions
 OWM_MAPPING = {
@@ -1107,7 +1110,7 @@ class Update(object):
         om_url = "https://api.open-meteo.com/v1/forecast"
         om_params = {
             "latitude": config['LATITUDE'], "longitude": config['LONGITUDE'],
-            "current": "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m",
+            "current": "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m,precipitation",
             "daily": "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max,precipitation_sum,snowfall_sum,uv_index_max",
             "hourly": "temperature_2m,precipitation_probability",
             "forecast_hours": 36,
@@ -1162,6 +1165,9 @@ class Update(object):
         temp, rh, app_temp = current['temperature_2m'], current['relative_humidity_2m'], current['apparent_temperature']
         wind_spd, wind_cdir = current['wind_speed_10m'], degree_to_cardinal(current['wind_direction_10m'])
         icon, current_precip = f"{icon_code}{suffix}", 0
+        om_icon, om_description = icon, description
+        om_precip = current.get('precipitation') or 0
+        om_wet = current['weather_code'] in PRECIP_WMO_CODES or om_precip > 0
 
         # Override with OWM Nowcasting if available
         if owm_data:
@@ -1176,6 +1182,14 @@ class Update(object):
             owm_icon_info = OWM_MAPPING.get(main_weather, ("unknown", main_weather))
             icon = f"{owm_icon_info[0]}{suffix}"
             description = owm_data['weather'][0].get('description', owm_icon_info[1]).capitalize()
+
+            # OWM's "current" comes from station observations and can miss local showers;
+            # if Open-Meteo reports precipitation right now but OWM doesn't, show the rain.
+            owm_wet = main_weather in ("Rain", "Drizzle", "Thunderstorm", "Snow") or current_precip > 0
+            if om_wet and not owm_wet:
+                logger.info(f"Open-Meteo reports precipitation ({om_precip} mm), OWM says {main_weather}: showing rain")
+                icon, description = om_icon, om_description
+                current_precip = om_precip
 
         transformed = {
             'current': {
