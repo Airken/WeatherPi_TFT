@@ -369,7 +369,7 @@ Swipe **up/down** to change the month, **tap** to jump back to the current month
 * `UPCOMING_DAYS`: show the next holiday under the date on the weather page if it is within this many days (`0` disables).
 * `IDLE_RETURN`: return to the weather panel after 60s idle (`false` keeps the calendar and only resets the month).
 * Optional: `PALETTES` (12 × `[[accent RGB], [tint RGB]]`, the accent is shared by all panels), `FONT_BOLD`, `FONT_MEDIUM` (e.g. a CJK font for `"LANGUAGE": "zh_TW"`).
-* **tap a date** to open its full-page details: lunar date and year, holiday / solar term, the weather forecast (if within the next 7 days) and the farmer's almanac (宜 / 忌, 沖煞). Swipe left/right for the next/previous day; tap or swipe down to return (the calendar then shows that month)
+* **tap a date** (or the month header for today) to open its full-page details: lunar date and year, holiday / solar term, the weather forecast (if within the next 7 days) and the farmer's almanac (宜 / 忌, 沖煞). Swipe left/right for the next/previous day; tap or swipe down to return (the calendar then shows that month)
 * `LUNAR` (default `true`): shows the lunar date under each day (Taiwan style: 初一 shows the month, e.g. 正月 / 十一月 / 閏六月) and the 24 solar terms (立春, 冬至, ...) in the accent colour. Needs `pip3 install lunar_python`; without it the calendar falls back to the plain layout
 * `"LANGUAGE": "zh_TW"` gives Chinese holiday names (行憲紀念日 ...) in the calendar and the weather page hint
 * Chinese text uses `fonts/DroidSansFallback-TW-subset.ttf` (Droid Sans Fallback, Apache 2.0, subset to the lunar, solar-term, almanac and Taiwan-holiday characters, ~60 KB). For custom `HOLIDAYS` names with other characters set `FONT_CJK` to a full CJK font, e.g. `/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf`
@@ -422,7 +422,7 @@ the service restarts the app automatically if it crashes (`Restart=always`).
 (`PiButtons.py` / `PiButtons.sh` for the optional PiTFT hardware buttons are still init.d based.)
 
 ### touchscreen calibration
-raw touch coordinates are mapped with the optional `TOUCH` block in `config.json` (defaults suit the PiTFT 3.5" with `rotate=180`: both axes inverted, raw range 0-4095). If taps land in the wrong place, run `sudo ~/env/bin/python scripts/touch_calibrate.py`, tap the four corners and copy the printed block:
+the touch orientation follows the display rotation automatically: the `rotate=` value of the display overlay in `/boot/firmware/config.txt` (e.g. `dtoverlay=pitft35-resistive,rotate=180`) selects whether the axes are swapped/inverted (180 is verified on the PiTFT 3.5"; 0/90/270 follow the overlay convention). Keys in an optional `TOUCH` block in `config.json` override it. If taps land in the wrong place, run `sudo ~/env/bin/python scripts/touch_calibrate.py`, tap the four corners and copy the printed block:
 ```
   "TOUCH": {"X_MIN": 0, "X_MAX": 4095, "Y_MIN": 0, "Y_MAX": 4095, "INVERT_X": true, "INVERT_Y": true, "SWAP_XY": false},
 ```

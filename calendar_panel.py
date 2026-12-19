@@ -330,6 +330,7 @@ class CalendarPanel:
         self.holidays = HolidayProvider(self.cfg)
         self.decorators = [self.draw_holiday_list]
         self.cells = {}          # date -> (x0, y0, x1, y1) of the last render, for hit-testing
+        self.header_box = None   # (x0, y0, x1, y1) of the month header band
         self._fonts = None
 
     # ---- helpers ---------------------------------------------------------
@@ -477,6 +478,7 @@ class CalendarPanel:
 
         # 1) Header band
         header_h = int(H * 0.30)
+        self.header_box = (0, 0, W, header_h)      # tap target: today's details
         draw.rectangle([0, 0, W, header_h], fill=accent)
         L = self.header_layout(header_h)
 

@@ -65,8 +65,8 @@ def test_calendar_swipe_tap_and_reset(fresh):
     fresh.switch_panel(fresh.State.PANEL_CALENDAR)
     assert cal.on_vertical_swipe(1) and cal.offset == 1
     assert cal.on_vertical_swipe(-1) and cal.on_vertical_swipe(-1) and cal.offset == -1
-    assert cal.on_tap((10, 10)) and cal.offset == 0
-    assert not cal.on_tap((10, 10))
+    assert cal.on_tap((160, 440)) and cal.offset == 0      # tap below the grid: back to this month
+    assert not cal.on_tap((160, 440))
     cal.on_vertical_swipe(1)
     fresh.switch_panel(fresh.State.PANEL_WEATHER)
     assert cal.offset == 0      # reset on leave
@@ -374,3 +374,16 @@ def test_day_page_renders(fresh, theme, monkeypatch):
         fresh.State.DAY_PANEL.show(day)
         assert fresh.State.WEATHER_SURF_PANEL is fresh.State.DAY_PANEL
     assert not warnings
+
+
+def test_tap_calendar_header_opens_today(fresh):
+    import datetime
+    S = fresh.State
+    fresh.switch_panel(S.PANEL_CALENDAR)
+    cal = S.PANELS[S.PANEL_CALENDAR]
+    cal.offset = 3                                          # even when another month is shown
+    fresh.Update.create_surface()
+    cal.on_tap((160, 40))
+    assert S.OVERLAY is S.DAY_PANEL and S.DAY_PANEL.day == datetime.date.today()
+    S.DAY_PANEL.on_tap(None)                                # closing returns to today's month
+    assert S.OVERLAY is None and cal.offset == 0

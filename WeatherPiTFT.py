@@ -504,15 +504,68 @@ class RawInputHandler(threading.Thread):
         return scale_touch(x, y)
 
 
+BOOT_CONFIGS = ('/boot/firmware/config.txt', '/boot/config.txt')
+
+# Touch orientation per display overlay rotation. 180 is verified on the PiTFT 3.5";
+# the others follow the overlay's convention - confirm with scripts/touch_calibrate.py.
+TOUCH_BY_ROTATION = {
+    0:   {'SWAP_XY': False, 'INVERT_X': False, 'INVERT_Y': False},
+    90:  {'SWAP_XY': True,  'INVERT_X': False, 'INVERT_Y': True},
+    180: {'SWAP_XY': False, 'INVERT_X': True,  'INVERT_Y': True},
+    270: {'SWAP_XY': True,  'INVERT_X': True,  'INVERT_Y': False},
+}
+
+
+def display_rotation(paths=BOOT_CONFIGS):
+    """
+    'rotate=N' of the active display overlay in the boot config (e.g.
+    'dtoverlay=pitft35-resistive,rotate=180' -> 180), or None if not found.
+    """
+    for path in paths:
+        try:
+            with open(path) as f:
+                lines = f.readlines()
+        except OSError:
+            continue
+        rotation = None
+        for line in lines:
+            line = line.split('#', 1)[0].strip()
+            if line.startswith('dtoverlay=') and 'rotate=' in line:
+                for part in line.split(',')[1:]:
+                    key, _, value = part.partition('=')
+                    if key.strip() == 'rotate' and value.strip().isdigit():
+                        rotation = int(value) % 360       # the last matching overlay wins
+        if rotation is not None:
+            return rotation
+    return None
+
+
+def touch_settings():
+    """
+    Effective touch mapping: defaults from the display rotation in the boot config
+    (falls back to 180, the verified PiTFT setup), overridden by config TOUCH keys.
+    Cached after the first call.
+    """
+    global _TOUCH_SETTINGS
+    if _TOUCH_SETTINGS is None:
+        rotation = display_rotation()
+        base = dict(TOUCH_BY_ROTATION.get(rotation, TOUCH_BY_ROTATION[180]))
+        base.update(config.get('TOUCH', {}))
+        logger.info(f"Touch mapping (display rotate={rotation}): {base}")
+        _TOUCH_SETTINGS = base
+    return _TOUCH_SETTINGS
+
+
+_TOUCH_SETTINGS = None
+
+
 def scale_touch(x, y):
     """
-    Maps raw touch coordinates (stmpe610/ads7846: 0-4095) to screen pixels.
-
-    config TOUCH (all optional): X_MIN/X_MAX/Y_MIN/Y_MAX raw range (default 0/4095),
-    INVERT_X / INVERT_Y (default true/true: the PiTFT overlay with rotate=180 flips both
-    axes), SWAP_XY (default false).
+    Maps raw touch coordinates (stmpe610/ads7846: 0-4095) to screen pixels using
+    touch_settings(): X_MIN/X_MAX/Y_MIN/Y_MAX raw range (default 0/4095), SWAP_XY,
+    INVERT_X, INVERT_Y.
     """
-    t = config.get('TOUCH', {})
+    t = touch_settings()
     if t.get('SWAP_XY', False):
         x, y = y, x
     x_min, x_max = t.get('X_MIN', 0), t.get('X_MAX', 4095)

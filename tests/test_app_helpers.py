@@ -199,17 +199,36 @@ def test_open_meteo_only_without_owm(app):
     assert _current(app, _om(code=61, precip=1.0), None)['weather']['icon'] == 'r01d'
 
 
+def _touch(app, monkeypatch, rotation=180, overrides=None):
+    monkeypatch.setattr(app, "display_rotation", lambda paths=None: rotation)
+    monkeypatch.setitem(app.config, 'TOUCH', overrides or {})
+    monkeypatch.setattr(app, "_TOUCH_SETTINGS", None)
+
+
 def test_touch_scaling(app, monkeypatch):
-    monkeypatch.setitem(app.config, 'TOUCH', {})
     W, H = app.SURFACE_WIDTH, app.SURFACE_HEIGHT
-    # default: both axes inverted (PiTFT rotate=180)
+    _touch(app, monkeypatch, 180)                     # verified PiTFT setup: both axes inverted
     assert app.scale_touch(0, 0) == (W, H)
     assert app.scale_touch(4095, 4095) == (0, 0)
-    assert app.scale_touch(4095 - 3200, 4095 - 2000) == (int(3200 / 4095 * W), int(2000 / 4095 * H))
-    monkeypatch.setitem(app.config, 'TOUCH', {'INVERT_X': False, 'INVERT_Y': False,
-                                              'X_MIN': 200, 'X_MAX': 3900, 'Y_MIN': 300, 'Y_MAX': 3800})
+    _touch(app, monkeypatch, None)                    # unknown rotation -> same as 180
+    assert app.scale_touch(0, 0) == (W, H)
+    _touch(app, monkeypatch, 0)
+    assert app.scale_touch(0, 0) == (0, 0)
+    _touch(app, monkeypatch, 90)
+    assert app.touch_settings()['SWAP_XY'] is True
+    _touch(app, monkeypatch, 0, {'INVERT_X': False, 'INVERT_Y': False,
+                                 'X_MIN': 200, 'X_MAX': 3900, 'Y_MIN': 300, 'Y_MAX': 3800})
     assert app.scale_touch(200, 300) == (0, 0)
     assert app.scale_touch(3900, 3800) == (W, H)
     assert app.scale_touch(0, 4095) == (0, H)          # clamped
-    monkeypatch.setitem(app.config, 'TOUCH', {'SWAP_XY': True, 'INVERT_X': False, 'INVERT_Y': False})
-    assert app.scale_touch(0, 4095) == (W, 0)
+    _touch(app, monkeypatch, 180, {'SWAP_XY': True, 'INVERT_X': False, 'INVERT_Y': False})
+    assert app.scale_touch(0, 4095) == (W, 0)          # config overrides the rotation defaults
+
+
+def test_display_rotation_parsing(app, tmp_path):
+    cfg = tmp_path / "config.txt"
+    cfg.write_text("dtparam=spi=off\n# dtoverlay=pitft35-resistive,rotate=90\n"
+                   "dtoverlay=vc4-kms-v3d\ndtoverlay=pitft35-resistive,rotate=180,speed=20000000,fps=20\n")
+    assert app.display_rotation([str(tmp_path / "missing.txt"), str(cfg)]) == 180
+    cfg.write_text("dtoverlay=vc4-kms-v3d\n")
+    assert app.display_rotation([str(cfg)]) is None

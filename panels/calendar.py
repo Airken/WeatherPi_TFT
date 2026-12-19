@@ -51,8 +51,14 @@ class CalendarView(Panel):
         return None
 
     def on_tap(self, pos) -> bool:
-        """Tap a date: open its full-page details. Elsewhere: back to the current month."""
+        """
+        Tap a date: open its full-page details. Tap the month header: today's details.
+        Elsewhere: back to the current month.
+        """
         d = self._date_at(pos)
+        box = self.app.State.CALENDAR.header_box
+        if d is None and pos is not None and box and box[0] <= pos[0] < box[2] and box[1] <= pos[1] < box[3]:
+            d = datetime.date.today()
         if d is not None:
             self.app.State.DAY_PANEL.show(d)
             return False
