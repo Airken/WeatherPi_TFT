@@ -421,6 +421,12 @@ sudo systemctl restart weatherpi          # after updating the code
 the service restarts the app automatically if it crashes (`Restart=always`).
 (`PiButtons.py` / `PiButtons.sh` for the optional PiTFT hardware buttons are still init.d based.)
 
+### touchscreen calibration
+raw touch coordinates are mapped with the optional `TOUCH` block in `config.json` (defaults suit the PiTFT 3.5" with `rotate=180`: both axes inverted, raw range 0-4095). If taps land in the wrong place, run `sudo ~/env/bin/python scripts/touch_calibrate.py`, tap the four corners and copy the printed block:
+```
+  "TOUCH": {"X_MIN": 0, "X_MAX": 4095, "Y_MIN": 0, "Y_MAX": 4095, "INVERT_X": true, "INVERT_Y": true, "SWAP_XY": false},
+```
+
 ### run the tests
 
 the tests run headless (dummy video driver), use synthetic weather data and a test config

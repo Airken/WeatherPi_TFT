@@ -197,3 +197,19 @@ def test_owm_kept_when_both_dry_or_owm_wet(app):
 
 def test_open_meteo_only_without_owm(app):
     assert _current(app, _om(code=61, precip=1.0), None)['weather']['icon'] == 'r01d'
+
+
+def test_touch_scaling(app, monkeypatch):
+    monkeypatch.setitem(app.config, 'TOUCH', {})
+    W, H = app.SURFACE_WIDTH, app.SURFACE_HEIGHT
+    # default: both axes inverted (PiTFT rotate=180)
+    assert app.scale_touch(0, 0) == (W, H)
+    assert app.scale_touch(4095, 4095) == (0, 0)
+    assert app.scale_touch(4095 - 3200, 4095 - 2000) == (int(3200 / 4095 * W), int(2000 / 4095 * H))
+    monkeypatch.setitem(app.config, 'TOUCH', {'INVERT_X': False, 'INVERT_Y': False,
+                                              'X_MIN': 200, 'X_MAX': 3900, 'Y_MIN': 300, 'Y_MAX': 3800})
+    assert app.scale_touch(200, 300) == (0, 0)
+    assert app.scale_touch(3900, 3800) == (W, H)
+    assert app.scale_touch(0, 4095) == (0, H)          # clamped
+    monkeypatch.setitem(app.config, 'TOUCH', {'SWAP_XY': True, 'INVERT_X': False, 'INVERT_Y': False})
+    assert app.scale_touch(0, 4095) == (W, 0)

@@ -501,12 +501,29 @@ class RawInputHandler(threading.Thread):
             logger.error(f"Raw input listener crashed: {e}")
 
     def scale_coords(self, x, y):
-        """Scales raw 0-4095 coordinates to surface pixels. Adjusts for Y inversion observed in logs."""
-        # Raw range 0-4095 is standard for most stmpe610/ads7846 digitizers on Pi
-        scaled_x = int(x / 4095 * SURFACE_WIDTH)
-        # Based on your logs, Y=2948 is near the top (HDMI), so we invert it
-        scaled_y = int((4095 - y) / 4095 * SURFACE_HEIGHT)
-        return (scaled_x + FIT_SCREEN[0], scaled_y + FIT_SCREEN[1])
+        return scale_touch(x, y)
+
+
+def scale_touch(x, y):
+    """
+    Maps raw touch coordinates (stmpe610/ads7846: 0-4095) to screen pixels.
+
+    config TOUCH (all optional): X_MIN/X_MAX/Y_MIN/Y_MAX raw range (default 0/4095),
+    INVERT_X / INVERT_Y (default true/true: the PiTFT overlay with rotate=180 flips both
+    axes), SWAP_XY (default false).
+    """
+    t = config.get('TOUCH', {})
+    if t.get('SWAP_XY', False):
+        x, y = y, x
+    x_min, x_max = t.get('X_MIN', 0), t.get('X_MAX', 4095)
+    y_min, y_max = t.get('Y_MIN', 0), t.get('Y_MAX', 4095)
+    fx = min(1.0, max(0.0, (x - x_min) / max(1, x_max - x_min)))
+    fy = min(1.0, max(0.0, (y - y_min) / max(1, y_max - y_min)))
+    if t.get('INVERT_X', True):
+        fx = 1.0 - fx
+    if t.get('INVERT_Y', True):
+        fy = 1.0 - fy
+    return (int(fx * SURFACE_WIDTH) + FIT_SCREEN[0], int(fy * SURFACE_HEIGHT) + FIT_SCREEN[1])
 
 # --- 6. Environment Specific Setup ---
 try:
