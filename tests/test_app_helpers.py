@@ -139,3 +139,8 @@ def test_missing_theme_font_falls_back_to_roboto(fresh):
     finally:
         os.remove(fresh.PATH + name)
         fresh.load_theme("example.theme", force=True)
+
+
+def test_lazy_icons_are_downscaled(app):
+    icons = app.LazyIcons(app.ICON_PATH)
+    assert max(icons["c01d"].size) <= app.LazyIcons.MAX_SIZE

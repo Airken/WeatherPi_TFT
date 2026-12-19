@@ -713,13 +713,22 @@ class LazyIcons(dict):
         self._files = {f.split('.')[0]: f for f in os.listdir(image_path) if f.split('.')[0]}
         self._lock = threading.Lock()
 
+    # The bundled PNGs are 1000x1000 (4 MB each as RGBA); the largest on-screen size is
+    # ~86px, so keep a 256px master (~0.25 MB) - downscaling from it still looks sharp.
+    MAX_SIZE = 256
+
     def __missing__(self, key):
         filename = self._files.get(key)
         if filename is None:
             raise KeyError(key)
         with self._lock:
             if not dict.__contains__(self, key):
-                dict.__setitem__(self, key, Image.open(self._path + filename).convert("RGBA"))
+                with Image.open(self._path + filename) as src:
+                    im = src.convert("RGBA")
+                limit = int(self.MAX_SIZE * max(1.0, ZOOM))
+                if max(im.size) > limit:
+                    im.thumbnail((limit, limit), Image.LANCZOS)
+                dict.__setitem__(self, key, im)
         return dict.__getitem__(self, key)
 
     def get(self, key, default=None):
