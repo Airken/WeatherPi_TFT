@@ -52,7 +52,8 @@ import pygame.gfxdraw
 # 'requests' is imported lazily in the background fetch (saves ~1.5s before the first frame on a Pi Zero)
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from calendar_panel import CalendarPanel, blend, is_dark, season_colors, shift_month  # noqa: F401 (shift_month: used by panels via app)
+from calendar_panel import (CalendarPanel, blend, draw_mixed, fit_mixed, has_cjk, is_dark,  # noqa: F401
+                            mixed_length, season_colors, shift_month)  # noqa: F401 (shift_month: used by panels via app)
 from panels.calendar import CalendarView
 from panels.lcd import LcdPanel
 from panels.night import NightPanel
@@ -1516,12 +1517,14 @@ def draw_time_layer() -> bool:
     # Upcoming holiday hint (shared with the calendar panel)
     hint = holiday_hint(datetime.date.today())
     if hint:
-        hint = fit_text(draw, hint, FONT_TINY, SURFACE_WIDTH - z(40))
-        tw = draw.textlength(hint, font=FONT_TINY)
+        # Chinese holiday names (CALENDAR.LANGUAGE zh_TW): mix Roboto and the CJK font per run
+        cjk = State.CALENDAR.cjk_font(theme["FONT"].get("TINY_SIZE", 12)) if has_cjk(hint) else FONT_TINY
+        hint = fit_mixed(draw, hint, FONT_TINY, cjk, SURFACE_WIDTH - z(40))
+        tw = mixed_length(draw, hint, FONT_TINY, cjk)
         x0, r = cx - (tw + z(12)) / 2, z(3)
         y = z(HOLIDAY_Y)
         draw.ellipse([x0, y - r, x0 + 2 * r, y + r], fill=ACCENT_TEXT)
-        draw.text((x0 + z(12), y), hint, font=FONT_TINY, fill=ACCENT_TEXT, anchor="lm")
+        draw_mixed(draw, (x0 + z(12), y), hint, FONT_TINY, cjk, ACCENT_TEXT)
 
     return True
 

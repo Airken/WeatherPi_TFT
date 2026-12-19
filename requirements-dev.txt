@@ -5,3 +5,5 @@ requests>=2.23.0
 Pillow>=8.2.0
 holidays
 pytest
+lunar_python
+fonttools

@@ -365,6 +365,9 @@ Swipe **up/down** to change the month, **tap** to jump back to the current month
 * `UPCOMING_DAYS`: show the next holiday under the date on the weather page if it is within this many days (`0` disables).
 * `IDLE_RETURN`: return to the weather panel after 60s idle (`false` keeps the calendar and only resets the month).
 * Optional: `PALETTES` (12 × `[[accent RGB], [tint RGB]]`, the accent is shared by all panels), `FONT_BOLD`, `FONT_MEDIUM` (e.g. a CJK font for `"LANGUAGE": "zh_TW"`).
+* `LUNAR` (default `true`): shows the lunar date under each day (Taiwan style: 初一 shows the month, e.g. 正月 / 十一月 / 閏六月) and the 24 solar terms (立春, 冬至, ...) in the accent colour. Needs `pip3 install lunar_python`; without it the calendar falls back to the plain layout
+* `"LANGUAGE": "zh_TW"` gives Chinese holiday names (行憲紀念日 ...) in the calendar and the weather page hint
+* Chinese text uses `fonts/DroidSansFallback-TW-subset.ttf` (Droid Sans Fallback, Apache 2.0, subset to the lunar/solar-term/Taiwan-holiday characters, ~19 KB). For custom `HOLIDAYS` names with other characters set `FONT_CJK` to a full CJK font, e.g. `/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf`
 * Preview without a display: `python3 calendar_panel.py 2026-02 preview.png`
 * Extend the bottom area by adding a decorator to `State.CALENDAR.decorators` — see `calendar_panel.py`.
 

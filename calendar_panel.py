@@ -23,6 +23,7 @@ pygame. Extension points:
 import calendar
 import datetime
 import logging
+import os
 from dataclasses import dataclass, field
 
 from PIL import Image, ImageDraw, ImageFont
@@ -46,6 +47,84 @@ WHITE = (255, 255, 255)
 WEEKDAY_NAMES = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
 MONTH_NAMES = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN",
                "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+
+
+CJK_FONT_DEFAULT = "DroidSansFallback-TW-subset.ttf"  # Apache-2.0, subset for lunar/holiday text
+
+
+def has_cjk(text: str) -> bool:
+    """True if text contains CJK characters (needs the CJK font; Roboto has none)."""
+    return any(ord(ch) >= 0x2E80 for ch in text)
+
+
+def _runs(text: str):
+    """Splits text into (is_cjk, chunk) runs."""
+    runs = []
+    for ch in text:
+        cjk = ord(ch) >= 0x2E80
+        if runs and runs[-1][0] == cjk:
+            runs[-1][1] += ch
+        else:
+            runs.append([cjk, ch])
+    return runs
+
+
+def mixed_length(draw, text: str, latin, cjk) -> float:
+    """Width of text drawn with draw_mixed()."""
+    return sum(draw.textlength(chunk, font=cjk if is_cjk else latin) for is_cjk, chunk in _runs(text))
+
+
+def draw_mixed(draw, xy, text: str, latin, cjk, fill, anchor="lm") -> float:
+    """
+    Draws text left-aligned at xy, switching between a Latin font and a CJK font per run
+    (the CJK subset font has no Latin glyphs, Roboto has no CJK). anchor: 'l?' only.
+    Returns the drawn width.
+    """
+    x, y = xy
+    for is_cjk, chunk in _runs(text):
+        font = cjk if is_cjk else latin
+        draw.text((x, y), chunk, font=font, fill=fill, anchor=anchor)
+        x += draw.textlength(chunk, font=font)
+    return x - xy[0]
+
+
+def fit_mixed(draw, text: str, latin, cjk, max_w) -> str:
+    """Truncates text with an ellipsis so mixed_length() <= max_w."""
+    if mixed_length(draw, text, latin, cjk) <= max_w:
+        return text
+    while text and mixed_length(draw, text + "…", latin, cjk) > max_w:
+        text = text[:-1]
+    return text + "…"
+
+
+# lunar_python returns Simplified Chinese; convert what can appear in labels (Taiwan style)
+_S2T = str.maketrans("惊蛰谷满种处腊闰", "驚蟄穀滿種處臘閏")
+_MONTH_TW = {"冬": "十一", "臘": "十二"}
+
+
+def lunar_label(d: datetime.date):
+    """
+    (text, kind) for the lunar calendar line under a date, Taiwan style:
+      kind "term"  - one of the 24 solar terms (e.g. 冬至)
+      kind "month" - first day of a lunar month (e.g. 正月, 閏六月, 十二月)
+      kind "day"   - lunar day (e.g. 十五, 廿三)
+    Returns None if lunar_python is not installed.
+    """
+    try:
+        from lunar_python import Solar
+    except ImportError:
+        return None
+    lunar = Solar.fromYmd(d.year, d.month, d.day).getLunar()
+    term = lunar.getJieQi()
+    if term:
+        return term.translate(_S2T), "term"
+    day = lunar.getDayInChinese()
+    if day == "初一":
+        month = lunar.getMonthInChinese().translate(_S2T)
+        leap = month.startswith("閏")
+        month = _MONTH_TW.get(month.lstrip("閏"), month.lstrip("閏"))
+        return ("閏" if leap else "") + month + "月", "month"
+    return day, "day"
 
 
 def shift_month(year: int, month: int, offset: int) -> tuple:
@@ -185,6 +264,8 @@ class CalendarPanel:
         self.font_path = font_path
         self.first_weekday = int(self.cfg.get("FIRST_WEEKDAY", 6))  # 6 = Sunday
         self.follow_theme = bool(self.cfg.get("FOLLOW_THEME", True))
+        # Lunar date / solar term under each day (needs lunar_python + the CJK font)
+        self.lunar = bool(self.cfg.get("LUNAR", True))
         # Return to the weather panel after the global idle timeout?
         self.idle_return = bool(self.cfg.get("IDLE_RETURN", True))
         self.holidays = HolidayProvider(self.cfg)
@@ -192,6 +273,19 @@ class CalendarPanel:
         self._fonts = None
 
     # ---- helpers ---------------------------------------------------------
+    def cjk_font(self, size: int):
+        """CJK-capable font (CALENDAR.FONT_CJK, default the bundled Traditional Chinese subset)."""
+        name = self.cfg.get("FONT_CJK", CJK_FONT_DEFAULT)
+        path = name if os.path.isabs(name) else self.font_path + name
+        try:
+            return ImageFont.truetype(path, self.s(size))
+        except OSError:
+            logger.warning(f"CJK font {path} not found; Chinese text will not render")
+            return ImageFont.truetype(self.font_path + "Roboto-Medium.ttf", self.s(size))
+
+    def font_for(self, text: str, latin, cjk):
+        return cjk if has_cjk(text) else latin
+
     def s(self, v: float) -> int:
         return int(round(v * self.zoom))
 
@@ -207,6 +301,8 @@ class CalendarPanel:
                 "day": ImageFont.truetype(medium, self.s(19)),
                 "day_bold": ImageFont.truetype(bold, self.s(19)),
                 "small": ImageFont.truetype(medium, self.s(13)),
+                "lunar": self.cjk_font(11),
+                "small_cjk": self.cjk_font(13),
             }
         return self._fonts
 
@@ -369,6 +465,7 @@ class CalendarPanel:
         row_h = (grid_y1 - grid_y0) / len(weeks)
         month_holidays = {d: n for d, n in self.holidays.get(year).items() if d.month == month}
         r_today = min(row_h, col_w) * 0.42
+        show_lunar = self.lunar and lunar_label(datetime.date(year, month, 1)) is not None
 
         for r, week in enumerate(weeks):
             for c, d in enumerate(week):
@@ -383,6 +480,21 @@ class CalendarPanel:
                 if d == today:
                     draw.ellipse([cx - r_today, cy - r_today, cx + r_today, cy + r_today], fill=accent)
                     color = WHITE
+
+                if show_lunar:
+                    # Day number slightly above center, lunar date / solar term below it.
+                    # Holidays are recognisable by their bold accent number (no dot needed).
+                    label, kind = lunar_label(d)
+                    draw.text((cx, cy - self.s(6)), str(d.day), font=font, fill=color, anchor="mm")
+                    if d == today:
+                        lcolor = WHITE
+                    elif kind in ("term", "month") or is_holiday:
+                        lcolor = accent_text
+                    else:
+                        lcolor = muted
+                    draw.text((cx, cy + self.s(11)), label, font=f["lunar"], fill=lcolor, anchor="mm")
+                    continue
+
                 draw.text((cx, cy), str(d.day), font=font, fill=color, anchor="mm")
                 if is_holiday:
                     dot_r = self.s(2)
@@ -413,7 +525,7 @@ class CalendarPanel:
         """
         runs = []  # [start, end, [names]]
         for d in sorted(holidays):
-            base = holidays[d].replace("(observed)", "").strip()
+            base = holidays[d].replace("(observed)", "").replace("（補假）", "").strip()
             for sep in (";", ","):  # holidays pkg joins same-day names with "; "
                 base = base.split(sep)[0].strip()
             if runs and (d - runs[-1][1]).days == 1:
@@ -469,8 +581,9 @@ class CalendarPanel:
             draw.ellipse([x0 + pad, y - self.s(3), x0 + pad + self.s(6), y + self.s(3)], fill=ctx.accent)
             draw.text((x0 + pad + self.s(14), y), span, font=font, fill=ctx.accent, anchor="lm")
             name_x = x0 + pad + self.s(70)
-            draw.text((name_x, y), self._fit_text(draw, name, font, x1 - pad - name_x),
-                      font=font, fill=ctx.text, anchor="lm")
+            cjk = ctx.fonts["small_cjk"]
+            draw_mixed(draw, (name_x, y), fit_mixed(draw, name, font, cjk, x1 - pad - name_x),
+                       font, cjk, ctx.text)
             y += line_h
         if len(shown) < len(groups):
             draw.text((x0 + pad + self.s(14), y), f"+{len(groups) - len(shown)} more",
@@ -481,7 +594,6 @@ class CalendarPanel:
 if __name__ == "__main__":
     # Standalone preview: python3 calendar_panel.py [YYYY-MM] [out.png]
     import sys
-    import os
     base = os.path.dirname(os.path.abspath(__file__)) + "/fonts/"
     ym = sys.argv[1] if len(sys.argv) > 1 else datetime.date.today().strftime("%Y-%m")
     out = sys.argv[2] if len(sys.argv) > 2 else "calendar_preview.png"

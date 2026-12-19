@@ -99,3 +99,61 @@ def test_render_marks_today_and_returns_context():
     ctx = panel.render(img, 2026, 12, today=datetime.date(2026, 12, 16))
     assert ctx.holidays == {datetime.date(2026, 12, 25): "X"}
     assert ctx.extras_box[3] == 450
+
+
+# --- lunar calendar & CJK text ---------------------------------------------------
+@pytest.mark.parametrize("day, expected", [
+    ((2026, 2, 17), ("正月", "month")),        # Lunar New Year
+    ((2026, 12, 22), ("冬至", "term")),        # solar term (Traditional)
+    ((2026, 3, 5), ("驚蟄", "term")),          # simplified 惊蛰 converted
+    ((2026, 12, 9), ("十一月", "month")),      # 冬月 shown Taiwan style
+    ((2025, 7, 25), ("閏六月", "month")),      # leap month
+    ((2026, 12, 19), ("十一", "day")),
+])
+def test_lunar_label(day, expected):
+    pytest.importorskip("lunar_python")
+    from calendar_panel import lunar_label
+    assert lunar_label(datetime.date(*day)) == expected
+
+
+def test_mixed_text_helpers():
+    from PIL import ImageDraw, ImageFont
+    from calendar_panel import fit_mixed, has_cjk, mixed_length
+    draw = ImageDraw.Draw(Image.new("RGB", (10, 10)))
+    latin = ImageFont.truetype(FONTS + "Roboto-Medium.ttf", 12)
+    cjk = ImageFont.truetype(FONTS + "DroidSansFallback-TW-subset.ttf", 12)
+    text = "12/25 行憲紀念日 · in 6 days"
+    assert has_cjk(text) and not has_cjk("Constitution Day")
+    w = mixed_length(draw, text, latin, cjk)
+    assert w > draw.textlength("12/25  · in 6 days", font=latin)
+    short = fit_mixed(draw, text, latin, cjk, w / 2)
+    assert short.endswith("…") and mixed_length(draw, short, latin, cjk) <= w / 2
+
+
+def test_cjk_subset_covers_lunar_and_tw_holiday_names():
+    holidays = pytest.importorskip("holidays")
+    ttlib = pytest.importorskip("fontTools.ttLib")
+    TTFont = ttlib.TTFont
+    font = TTFont(FONTS + "DroidSansFallback-TW-subset.ttf")
+    cmap = font.getBestCmap()
+    names = set()
+    for y in range(2024, 2031):
+        names.update(holidays.country_holidays("TW", years=y, language="zh_TW").values())
+    needed = set("初一二三四五六七八九十廿正臘月閏立春驚蟄穀雨小滿芒種處暑霜降冬至") | set("".join(names))
+    missing = {c for c in needed if ord(c) >= 0x2E80 and ord(c) not in cmap}
+    assert not missing, missing
+
+
+def test_group_holidays_strips_zh_observed():
+    d = datetime.date
+    groups = CalendarPanel.group_holidays({d(2026, 2, 27): "和平紀念日（補假）", d(2026, 2, 28): "和平紀念日"})
+    assert groups == [[d(2026, 2, 27), d(2026, 2, 28), "和平紀念日"]]
+
+
+@pytest.mark.parametrize("language", [None, "zh_TW"])
+def test_render_with_lunar_and_language(language):
+    pytest.importorskip("lunar_python")
+    panel = CalendarPanel(320, 450, FONTS, {"COUNTRY": "TW", "LANGUAGE": language})
+    img = Image.new("RGB", (320, 450))
+    ctx = panel.render(img, 2026, 2, today=datetime.date(2026, 2, 17))
+    assert ctx.holidays

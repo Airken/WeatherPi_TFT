@@ -4,3 +4,4 @@ Pillow>=8.2.0
 luma.core
 rpi_hardware_pwm
 holidays
+lunar_python
