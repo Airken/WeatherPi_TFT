@@ -29,7 +29,9 @@ def test_level_colors(app):
 
 
 def test_layout_fits_above_footer(app):
-    assert app.FORECAST_Y + app.FORECAST_BLOCK_H <= app.FORECAST_END_MAX < app.STATUS_AXIS_Y
+    assert app.FORECAST_STYLE == "tomorrow"
+    assert app.HOURLY_Y + app.HOURLY_H < app.TOMORROW_Y - 12      # chart (incl. hour labels) above the row
+    assert app.TOMORROW_Y + 12 <= app.FORECAST_END_MAX < app.STATUS_AXIS_Y
     assert app.HOURLY_H >= 40
     assert app.HOURLY_Y > app.STATS_Y + app.STATS_ROW_H
 

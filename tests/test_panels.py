@@ -255,3 +255,73 @@ def test_hdmi_detected_via_ddc_when_hotplug_is_missing(fresh, hdmi, monkeypatch)
 
 def test_ddc_probe_without_bus_is_false(fresh, tmp_path):
     assert fresh.ddc_edid_present(str(tmp_path)) is False   # no 'ddc' link
+
+
+# --- 7-day detail sub-page -----------------------------------------------------
+def test_detail_opens_from_weather_and_closes(fresh):
+    S = fresh.State
+    weather = S.PANELS[S.PANEL_WEATHER]
+    weather.on_tap((160, 240))
+    assert S.OVERLAY is S.DETAIL_PANEL and fresh.current_panel() is S.DETAIL_PANEL
+    assert S.WEATHER_SURF_PANEL is S.DETAIL_PANEL and not S.DETAIL_PANEL.shows_clock
+    S.DETAIL_PANEL.on_vertical_swipe(1)                   # swipe up inside: stays
+    assert S.OVERLAY is S.DETAIL_PANEL
+    S.DETAIL_PANEL.on_vertical_swipe(-1)                  # swipe down: back
+    assert S.OVERLAY is None and fresh.current_panel() is weather
+    weather.on_vertical_swipe(1)                          # swipe up opens too
+    assert S.OVERLAY is S.DETAIL_PANEL
+    S.DETAIL_PANEL.on_tap((10, 10))
+    assert S.OVERLAY is None
+
+
+def test_detail_closed_by_panel_switch_and_night(fresh):
+    S = fresh.State
+    fresh.open_overlay(S.DETAIL_PANEL)
+    fresh.step_panel(1)
+    assert S.OVERLAY is None and S.CURRENT_PANEL != S.PANEL_WEATHER
+    fresh.switch_panel(S.PANEL_WEATHER)
+    fresh.open_overlay(S.DETAIL_PANEL)
+    import datetime
+    now = datetime.datetime.now()
+    fresh.config['NIGHT_MODE'] = {"ENABLED": True, "START": f"{now.hour:02d}:00",
+                                  "END": f"{(now.hour + 1) % 24:02d}:59"}
+    fresh.update_night_mode()
+    assert S.NIGHT_ACTIVE and S.OVERLAY is None
+
+
+def test_detail_needs_data(fresh):
+    fresh.State.JSON_DATA = {}
+    fresh.open_overlay(fresh.State.DETAIL_PANEL)
+    assert fresh.State.OVERLAY is None
+
+
+@pytest.mark.parametrize("theme", ["example.theme", "darcula.theme"])
+def test_detail_renders(fresh, theme, monkeypatch):
+    warnings = []
+    monkeypatch.setattr(fresh.logger, "warning", lambda msg, *a, **k: warnings.append(msg))
+    fresh.load_theme(theme)
+    fresh.open_overlay(fresh.State.DETAIL_PANEL)
+    assert fresh.State.WEATHER_SURF_PANEL is fresh.State.DETAIL_PANEL and not warnings
+
+
+def test_hero_block_is_visually_centered(fresh):
+    from PIL import Image, ImageChops
+    for temp, city in ((8, "New Taipei City"), (-3, "Xindian District"), (27, "Taipei")):
+        fresh.State.JSON_DATA['current']['data'][0].update(temp=temp, city_name=city)
+        img = fresh.Update.create_surface().convert("RGB")
+        crop = img.crop((0, fresh.HERO_Y, 320, fresh.HERO_Y + 92))
+        mask = ImageChops.difference(crop, Image.new("RGB", crop.size, fresh.BACKGROUND)).convert("L")
+        x0, _, x1, _ = mask.point(lambda v: 255 if v > 25 else 0).getbbox()
+        assert abs(x0 - (320 - x1)) <= 2, (temp, city, x0, 320 - x1)
+
+
+def test_tomorrow_row(fresh, monkeypatch):
+    texts = []
+    from PIL import ImageDraw
+    real_text = ImageDraw.ImageDraw.text
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text",
+                        lambda self, xy, text, *a, **k: (texts.append(text), real_text(self, xy, text, *a, **k)))
+    fresh.Update.create_surface()
+    tomorrow = fresh.State.JSON_DATA['daily']['data'][1]
+    assert "Tomorrow" in texts
+    assert f"{int(round(tomorrow['low_temp']))}°" in texts and f"{int(round(tomorrow['high_temp']))}°" in texts

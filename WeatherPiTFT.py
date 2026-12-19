@@ -55,6 +55,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from calendar_panel import (CalendarPanel, blend, draw_mixed, fit_mixed, has_cjk, is_dark,  # noqa: F401
                             mixed_length, season_colors, shift_month)  # noqa: F401 (shift_month: used by panels via app)
 from panels.calendar import CalendarView
+from panels.detail import DetailPanel
 from panels.lcd import LcdPanel
 from panels.night import NightPanel
 from panels.weather import WeatherPanel
@@ -353,6 +354,11 @@ class State:
 
     # Calendar State
     CALENDAR = None          # calendar_panel.CalendarPanel renderer (also used for holiday hints)
+
+    # Sub-page overlay (e.g. 7-day detail on top of the weather panel)
+    DETAIL_PANEL = None
+    OVERLAY = None
+    OVERLAY_OPENED = 0
 
     # Panel visibility
     HDMI_CONNECTED = None    # last hdmi_connected() result (None = unknown)
@@ -986,6 +992,15 @@ HOURLY_Y = STATS_Y + STATS_ROW_H + 18             # top of the chart area (temp 
 HOURLY_H_MAX = 72                                 # incl. the hour labels at the bottom
 FORECAST_Y = min(HOURLY_Y + HOURLY_H_MAX + 10, FORECAST_END_MAX - FORECAST_BLOCK_H)
 HOURLY_H = FORECAST_Y - 10 - HOURLY_Y
+
+# Bottom of the weather page: "days" (4-day forecast), "tomorrow" (one compact row) or
+# "none" (the 12h chart takes the space; the 7-day detail page has the full forecast)
+FORECAST_STYLE = str(config.get('LAYOUT', {}).get('FORECAST', 'tomorrow')).lower()
+TOMORROW_Y = FORECAST_END_MAX - 16                # center line of the "tomorrow" row
+if FORECAST_STYLE == 'tomorrow':
+    HOURLY_H = TOMORROW_Y - 26 - HOURLY_Y
+elif FORECAST_STYLE == 'none':
+    HOURLY_H = FORECAST_END_MAX - 4 - HOURLY_Y
 FORECAST_DAYS = 4
 STATUS_AXIS_Y = 460
 SUBHEADER_Y = 95      # landscape fallback
@@ -1267,8 +1282,9 @@ class Update(object):
         """Draws the footer: page dots, IP address (small, centered); status icons are drawn separately."""
         dot_y, dot_spacing, start_x = z(STATUS_AXIS_Y + 6), z(14), z(18)
         r = z(3)
+        active = panel if panel in State.PANELS else State.PANELS[State.CURRENT_PANEL]  # overlay: parent's dot
         for i, pi in enumerate(visible_panels()):
-            color = MAIN_FONT_COLOR if State.PANELS[pi] is panel else INACTIVE_COLOR
+            color = MAIN_FONT_COLOR if State.PANELS[pi] is active else INACTIVE_COLOR
             cx = start_x + i * dot_spacing
             draw.ellipse([cx - r, dot_y - r, cx + r, dot_y + r], fill=color)
 
@@ -1644,9 +1660,14 @@ def draw_fps() -> None:
 # ToDo: make this useful for touch events
 # --- Panels & night mode -----------------------------------------------------
 def current_panel():
-    """The panel to render: the night panel while night mode is active, else the rotation panel."""
+    """
+    The panel to render: the night panel while night mode is active, else an open overlay
+    (sub-page such as the 7-day detail), else the rotation panel.
+    """
     if State.NIGHT_ACTIVE and State.NIGHT_PANEL:
         return State.NIGHT_PANEL
+    if State.OVERLAY is not None:
+        return State.OVERLAY
     if not State.PANELS:
         return None
     return State.PANELS[State.CURRENT_PANEL % len(State.PANELS)]
@@ -1738,9 +1759,32 @@ def refresh_panel_visibility(force: bool = False) -> bool:
     return True
 
 
+def open_overlay(panel) -> None:
+    """Shows a sub-page on top of the current rotation panel (e.g. weather -> 7-day detail)."""
+    if not panel.available():
+        return
+    State.OVERLAY = panel
+    State.OVERLAY_OPENED = pygame.time.get_ticks()
+    panel.on_enter()
+    logger.info(f"Overlay opened: {panel.name}")
+    Update.create_surface()
+
+
+def close_overlay() -> None:
+    if State.OVERLAY is None:
+        return
+    State.OVERLAY.on_leave()
+    logger.info(f"Overlay closed: {State.OVERLAY.name}")
+    State.OVERLAY = None
+    Update.create_surface()
+
+
 def switch_panel(index: int) -> None:
     """Makes rotation panel ``index`` visible (calls on_leave/on_enter) and re-renders."""
     index %= len(State.PANELS)
+    if State.OVERLAY is not None:
+        State.OVERLAY.on_leave()
+        State.OVERLAY = None
     if index != State.CURRENT_PANEL:
         State.PANELS[State.CURRENT_PANEL].on_leave()
         State.CURRENT_PANEL = index
@@ -1791,6 +1835,7 @@ def update_night_mode() -> None:
     State.NIGHT_ACTIVE = active
     if active:
         logger.info("Night mode on")
+        State.OVERLAY = None
         State.PANELS[State.CURRENT_PANEL].on_leave()
         State.CURRENT_PANEL = State.PANEL_WEATHER  # wake up on the home panel
         State.NIGHT_PANEL.on_enter()
@@ -1836,9 +1881,14 @@ def loop() -> None:
             refresh_panel_visibility()
         panel = current_panel()
 
+        # Sub-pages close after DETAIL_IDLE_SECONDS without interaction
+        if State.OVERLAY is not None and pygame.time.get_ticks() - max(last_interaction_time, State.OVERLAY_OPENED) \
+                > int(config.get('LAYOUT', {}).get('DETAIL_IDLE_SECONDS', 30)) * 1000:
+            close_overlay()
+
         # Idle timeout: return to the home panel (or let the panel reset itself).
         # Not while waiting for the first weather data: the weather panel would be empty.
-        if (not State.NIGHT_ACTIVE and State.CURRENT_PANEL != State.PANEL_WEATHER
+        if (not State.NIGHT_ACTIVE and State.OVERLAY is None and State.CURRENT_PANEL != State.PANEL_WEATHER
                 and State.JSON_DATA and not State.STARTUP_ON_CALENDAR
                 and pygame.time.get_ticks() - last_interaction_time > IDLE_TIMEOUT_MS):
             last_interaction_time = pygame.time.get_ticks()
@@ -1985,6 +2035,7 @@ APP = sys.modules[__name__]
 State.PANELS = [WeatherPanel(APP), LcdPanel(APP), CalendarView(APP)]
 State.MAX_PANELS = len(State.PANELS)
 State.NIGHT_PANEL = NightPanel(APP)
+State.DETAIL_PANEL = DetailPanel(APP)
 
 
 if __name__ == '__main__':

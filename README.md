@@ -306,6 +306,8 @@ WeatherPiTFT now uses [Open-Meteo](https://open-meteo.com/), which is free for n
   * `"date"`: appended to a short date line (`DATE_FORMAT.DATE_SHORT`, default `"%a, %b %d"`)
   * `"small"`: own tiny line at the top, `"normal"`: own full-size line, `"hide"`: not shown
 * the 12h chart has no legend: min/max temperatures are labelled, sunrise/sunset are marked on the time axis when they fall within the next 12 hours
+* `"FORECAST": "tomorrow"` (default): the bottom of the weather page shows a large 12h chart plus one "Tomorrow" row; `"days"` shows the 4-day forecast under a smaller chart, `"none"` only the chart
+* tap or swipe up on the weather page to open the **7-day detail page** (7 days with a shared temperature scale + 24h chart); tap, swipe down or `"DETAIL_IDLE_SECONDS": 30` without interaction returns
 * `"STALE_MINUTES": 30`: if the weather data is older than this (e.g. no network), the location line turns into a red "Updated 2h ago" warning (`"STALE_STYLE": "replace"`, default) or the age is appended to it (`"append"`); the night clock shows the age too
 
 #### backlight

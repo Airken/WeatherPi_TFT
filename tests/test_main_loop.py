@@ -85,3 +85,15 @@ def test_touch_during_night_only_wakes(fresh, monkeypatch):
         ([], lambda: S.NIGHT_ACTIVE),
         ([down(250, 240), up(50, 240)], lambda: not S.NIGHT_ACTIVE and S.CURRENT_PANEL == 0),  # swipe = wake only
     ])
+
+
+def test_tap_opens_detail_and_swipe_down_closes(fresh, monkeypatch):
+    app = fresh
+    S = app.State
+    run_loop(app, monkeypatch, [
+        ([], lambda: S.OVERLAY is None),
+        ([down(160, 300), up(160, 300)], lambda: S.OVERLAY is S.DETAIL_PANEL),        # tap weather
+        ([down(160, 200), up(160, 400)], lambda: S.OVERLAY is None),                  # swipe down
+        ([down(160, 400), up(160, 200)], lambda: S.OVERLAY is S.DETAIL_PANEL),        # swipe up
+        ([down(250, 240), up(50, 240)], lambda: S.OVERLAY is None and S.CURRENT_PANEL != 0),  # swipe left
+    ])

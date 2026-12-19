@@ -7,6 +7,7 @@ the weather data.
 from __future__ import annotations
 
 from . import Panel
+from .charts import draw_hourly_chart
 
 
 class WeatherPanel(Panel):
@@ -15,6 +16,15 @@ class WeatherPanel(Panel):
 
     def available(self) -> bool:
         return bool(self.app.State.JSON_DATA)
+
+    def on_tap(self, pos) -> bool:
+        self.app.open_overlay(self.app.State.DETAIL_PANEL)   # 7-day detail sub-page
+        return False
+
+    def on_vertical_swipe(self, direction: int) -> bool:
+        if direction > 0:                                    # swipe up
+            self.app.open_overlay(self.app.State.DETAIL_PANEL)
+        return False
 
     def render(self, img, draw) -> None:
         a = self.app
@@ -34,7 +44,10 @@ class WeatherPanel(Panel):
             self._draw_hero_area(draw, img, curr, temp_unit)
             self._draw_stats_grid(draw, img, curr, daily, temp_unit)
             self._draw_hourly(draw, img, data.get('hourly', {}).get('data', []), daily)
-            self._draw_forecast(draw, img, daily)
+            if a.FORECAST_STYLE == 'tomorrow':
+                self._draw_tomorrow(draw, img, daily)
+            elif a.FORECAST_STYLE != 'none':
+                self._draw_forecast(draw, img, daily)
         except Exception as e:
             a.logger.warning(f"Weather rendering failed: {e}")
             a.DrawString(draw, "Weather Data Unavailable", a.FONT_BIG_BOLD, a.RED, 100).center(1, 0)
@@ -60,6 +73,21 @@ class WeatherPanel(Panel):
         return a.z(15)
 
     def _draw_hero_area(self, draw, img, curr: dict, temp_unit: str) -> None:
+        """
+        Draws the hero block on a transparent layer, measures its visible (ink) extent and
+        pastes it horizontally centered, so icon padding, digit widths or a long city name
+        never make the block look off-center.
+        """
+        a = self.app
+        layer = a.Image.new("RGBA", img.size, (0, 0, 0, 0))
+        self._draw_hero_layer(a.ImageDraw.Draw(layer), layer, curr, temp_unit)
+        bbox = layer.getchannel("A").point(lambda v: 255 if v > 40 else 0).getbbox()
+        dx = 0
+        if bbox:
+            dx = round(((a.SURFACE_WIDTH - bbox[2]) - bbox[0]) / 2)
+        img.alpha_composite(layer, (dx, 0)) if dx >= 0 else img.alpha_composite(layer.crop((-dx, 0, img.width, img.height)), (0, 0))
+
+    def _draw_hero_layer(self, draw, img, curr: dict, temp_unit: str) -> None:
         """
         Weather icon + text block (centered as a group). The text block depends on
         LAYOUT.CITY:
@@ -203,72 +231,37 @@ class WeatherPanel(Panel):
         return daily[0].get('pop') if daily else None  # fallback: today's max
 
     def _draw_hourly(self, draw, img, hourly: list, daily: list) -> None:
-        """
-        Next-12h chart: temperature line (orange) over precipitation-probability bars
-        (blue). No legend: the min/max temperatures are labelled on the line, and
-        sunrise/sunset are marked on the time axis where they fall.
-        """
+        """Next-12h chart between the stats grid and the forecast (see panels/charts.py)."""
         a = self.app
-        now = a.time.time()
-        points = [h for h in hourly if h.get('ts', 0) >= now - 3600][:a.HOURLY_HOURS + 1]
-        if len(points) < 2:
+        tall = a.HOURLY_H > 100                      # bigger labels when the chart has the space
+        draw_hourly_chart(a, draw, img, hourly, daily,
+                          (a.z(22), a.z(a.HOURLY_Y + 2), a.SURFACE_WIDTH - a.z(14),
+                           a.z(a.HOURLY_Y + a.HOURLY_H - (18 if tall else 15))),
+                          hours=a.HOURLY_HOURS, label_font=a.FONT_SMALL_BOLD if tall else None)
+
+    def _draw_tomorrow(self, draw, img, daily: list) -> None:
+        """One compact row: 'Tomorrow  [icon]  13° – 16°  · 60%' (centered)."""
+        a = self.app
+        if len(daily) < 2:
             return
-
-        x0, x1 = a.z(22), a.SURFACE_WIDTH - a.z(14)
-        top = a.z(a.HOURLY_Y + 2)                   # temp labels sit above the line
-        bot = a.z(a.HOURLY_Y + a.HOURLY_H - 15)     # hour labels below
-        t0, t1 = points[0]['ts'], points[-1]['ts']
-        step = (x1 - x0) / (len(points) - 1)
-        bar_color = a.blend(a.BLUE, a.BACKGROUND, 0.45)
-        axis_color = a.blend(a.MUTED_COLOR, a.BACKGROUND, 0.6)
-
-        def x_at(ts):
-            return x0 + (ts - t0) / (t1 - t0) * (x1 - x0)
-
-        # Baseline + precipitation bars
-        draw.line([x0 - a.z(6), bot, x1 + a.z(6), bot], fill=axis_color, width=1)
-        for i, h in enumerate(points):
-            x = x0 + i * step
-            bh = (bot - top - a.z(14)) * (h.get('pop') or 0) / 100
-            if bh > 0:
-                draw.rectangle([x - a.z(4), bot - bh, x + a.z(4), bot], fill=bar_color)
-
-        # Temperature line (leave ~14px headroom for the labels)
-        temps = [h['temp'] for h in points]
-        tmin, tmax = min(temps) - 1, max(temps) + 1
-        line_top, line_bot = top + a.z(14), bot - a.z(4)
-        pts = [(x0 + i * step, line_bot - (t - tmin) / (tmax - tmin) * (line_bot - line_top))
-               for i, t in enumerate(temps)]
-        draw.line(pts, fill=a.ORANGE, width=max(1, a.z(2)))
-        last = len(temps) - 1
-        for i in sorted({0, temps.index(min(temps)), temps.index(max(temps)), last}):
-            x, y = pts[i]
-            draw.ellipse([x - a.z(2), y - a.z(2), x + a.z(2), y + a.z(2)], fill=a.ORANGE)
-            draw.text((x, y - a.z(4)), f"{int(round(temps[i]))}°", font=a.FONT_TINY, fill=a.ORANGE, anchor="mb")
-
-        # Sunrise / sunset markers on the axis (only those inside the window)
-        df_sun = a.theme["DATE_FORMAT"]["SUNRISE_SUNSET"]
-        markers = []
-        for d in daily:
-            for key, icon in (('sunrise_ts', 'sunrise'), ('sunset_ts', 'sunset')):
-                ts = d.get(key)
-                if ts and t0 <= ts <= t1:
-                    markers.append((ts, icon))
-        marker_xs = []
-        for ts, icon in sorted(markers):
-            x = x_at(ts)
-            marker_xs.append(x)
-            a.paste_icon(img, icon, x - a.z(7), bot - a.z(15), 14)
-            draw.text((x, bot + a.z(3)), a.convert_timestamp(ts, df_sun), font=a.FONT_TINY,
-                      fill=a.MAIN_FONT_COLOR, anchor="mt")
-
-        # Hour labels every 3h, skipped where a sun marker label sits
-        for i in range(0, len(points), 3):
-            x = x0 + i * step
-            if any(abs(x - mx) < a.z(26) for mx in marker_xs):
-                continue
-            label = a.time.strftime('%H', a.time.localtime(points[i]['ts']))
-            draw.text((x, bot + a.z(3)), label, font=a.FONT_TINY, fill=a.MUTED_COLOR, anchor="mt")
+        d = daily[1]
+        cy = a.z(a.TOMORROW_Y)
+        icon = a.z(26)
+        parts = [("Tomorrow", a.FONT_STD_BOLD, a.MAIN_FONT_COLOR), None,
+                 (f"{int(round(d['low_temp']))}°", a.FONT_STD_BOLD, a.BLUE),
+                 ("–", a.FONT_STD, a.MUTED_COLOR),
+                 (f"{int(round(d['high_temp']))}°", a.FONT_STD_BOLD, a.ORANGE)]
+        if d.get('pop') is not None:
+            parts.append((f"  {int(d['pop'])}%", a.FONT_STD_BOLD, a.BLUE if d['pop'] >= 30 else a.MUTED_COLOR))
+        gap = a.z(8)
+        widths = [icon if p is None else draw.textlength(p[0], font=p[1]) for p in parts]
+        x = (a.SURFACE_WIDTH - (sum(widths) + gap * (len(parts) - 1))) / 2
+        for p, w in zip(parts, widths):
+            if p is None:
+                a.paste_icon(img, d['weather']['icon'], x, cy - icon / 2, 26, shadow=True)
+            else:
+                draw.text((x, cy), p[0], font=p[1], fill=p[2], anchor="lm")
+            x += w + gap
 
     def _draw_forecast(self, draw, img, daily: list) -> None:
         """Draws the multi-day weather forecast (tomorrow onwards)."""

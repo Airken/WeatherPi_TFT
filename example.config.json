@@ -52,7 +52,8 @@
     "WAKE_SECONDS": 30
   },
   "LAYOUT": {
-    "CITY": "hero_below"
+    "CITY": "hero_below",
+    "FORECAST": "tomorrow"
   },
   "MONITOR": {
     "SHOW_PANEL": "auto"
