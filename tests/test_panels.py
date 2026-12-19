@@ -165,3 +165,81 @@ def test_stale_indicator_on_weather_panel(fresh, monkeypatch, style, expect):
     fresh.Update.create_surface()
     assert expect in texts
     assert ("Test City" in texts) == (style == "append")
+
+
+# --- dynamic panel visibility (LCD panel only with HDMI) ---------------------
+@pytest.fixture
+def hdmi(fresh, tmp_path, monkeypatch):
+    """Fake DRM connector: returns a setter for 'connected' / 'disconnected'."""
+    status = tmp_path / "card0-HDMI-A-1" / "status"
+    status.parent.mkdir()
+    monkeypatch.setattr(fresh, "HDMI_STATUS_GLOB", str(tmp_path / "card*-HDMI-A-*" / "status"))
+    monkeypatch.setitem(fresh.config, 'MONITOR', {'SHOW_PANEL': 'auto'})
+    fresh.State.LAST_VISIBLE = None
+
+    def set_state(value):
+        status.write_text(value + "\n")
+    return set_state
+
+
+def test_hdmi_detection(fresh, hdmi, monkeypatch):
+    hdmi("connected")
+    assert fresh.hdmi_connected() is True
+    hdmi("disconnected")
+    assert fresh.hdmi_connected() is False
+    monkeypatch.setattr(fresh, "HDMI_STATUS_GLOB", "/nonexistent/*/status")
+    assert fresh.hdmi_connected() is None
+
+
+def test_lcd_panel_hidden_without_hdmi(fresh, hdmi):
+    S = fresh.State
+    hdmi("disconnected")
+    fresh.refresh_panel_visibility(force=True)
+    assert fresh.visible_panels() == [S.PANEL_WEATHER, S.PANEL_CALENDAR]
+    fresh.step_panel(1)
+    assert S.CURRENT_PANEL == S.PANEL_CALENDAR          # skips the LCD panel
+    fresh.step_panel(1)
+    assert S.CURRENT_PANEL == S.PANEL_WEATHER
+    fresh.step_panel(-1)
+    assert S.CURRENT_PANEL == S.PANEL_CALENDAR
+
+
+def test_unplugging_while_on_lcd_panel_goes_home(fresh, hdmi):
+    S = fresh.State
+    hdmi("connected")
+    fresh.refresh_panel_visibility(force=True)
+    fresh.step_panel(1)
+    assert S.CURRENT_PANEL == S.PANEL_LCD
+    hdmi("disconnected")
+    assert fresh.refresh_panel_visibility()
+    assert S.CURRENT_PANEL == S.PANEL_WEATHER
+    assert not fresh.refresh_panel_visibility()           # no change -> no redraw
+
+
+def test_show_panel_overrides(fresh, hdmi, monkeypatch):
+    lcd = fresh.State.PANELS[fresh.State.PANEL_LCD]
+    hdmi("disconnected")
+    fresh.State.HDMI_CONNECTED = fresh.hdmi_connected()
+    monkeypatch.setitem(fresh.config, 'MONITOR', {'SHOW_PANEL': 'always'})
+    assert lcd.visible()
+    monkeypatch.setitem(fresh.config, 'MONITOR', {'SHOW_PANEL': 'never'})
+    hdmi("connected")
+    fresh.State.HDMI_CONNECTED = fresh.hdmi_connected()
+    assert not lcd.visible()
+    fresh.State.HDMI_CONNECTED = None                       # unknown (desktop) -> shown in auto
+    monkeypatch.setitem(fresh.config, 'MONITOR', {'SHOW_PANEL': 'auto'})
+    assert lcd.visible()
+
+
+def test_page_dots_follow_visible_panels(fresh, hdmi, monkeypatch):
+    drawn = []
+    from PIL import ImageDraw
+    real = ImageDraw.ImageDraw.ellipse
+    monkeypatch.setattr(ImageDraw.ImageDraw, "ellipse",
+                        lambda self, xy, *a, **k: (drawn.append(xy), real(self, xy, *a, **k)))
+    for state, n in (("connected", 3), ("disconnected", 2)):
+        hdmi(state)
+        fresh.State.HDMI_CONNECTED = fresh.hdmi_connected()
+        drawn.clear()
+        fresh.Update._draw_footer(ImageDraw.Draw(fresh.State.WEATHER_SURF), fresh.State.PANELS[0])
+        assert len(drawn) == n

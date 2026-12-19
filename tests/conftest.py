@@ -73,6 +73,8 @@ def fresh(app):
     S.SWITCHING_INPUT = False
     S.HOVERED_BUTTON = None
     S.PANELS[S.PANEL_CALENDAR].offset = 0
+    S.HDMI_CONNECTED = None          # unknown -> LCD panel shown (as on a desktop)
+    S.LAST_VISIBLE = None
     app.config['NIGHT_MODE'] = {"ENABLED": False}
     app.load_theme("example.theme", force=True)
     app.Update.icon_path()

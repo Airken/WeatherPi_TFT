@@ -320,6 +320,15 @@ WeatherPiTFT now uses [Open-Meteo](https://open-meteo.com/), which is free for n
 #### backlight
 with PWM configured, the backlight uses `PWM_DEFAULT_DUTY` from sunrise until `DISPLAY.DIM_AFTER_SUNSET_MIN` (default 30) minutes after sunset, `PWM_DIMMED_DUTY` otherwise (06:00-20:00 fallback without weather data), and `NIGHT_MODE.BRIGHTNESS` during night mode. Changes are applied immediately, not only at the next weather update.
 
+#### monitor input panel
+```
+  "MONITOR": {
+    "SHOW_PANEL": "auto"
+  },
+```
+* the LCD input switcher (HDMI / DP / USB-C via `ddcutil`) needs the Pi's HDMI cable to the monitor. With `"auto"` (default) the panel and its page dot only appear while HDMI is connected; the kernel's hot-plug status (`/sys/class/drm/card*-HDMI-A-*/status`) is checked every 2 seconds, which is instant compared to `ddcutil detect`
+* unplugging while the panel is shown returns to the weather panel; `"always"` / `"never"` override the detection
+
 #### night mode
 ```
   "NIGHT_MODE": {

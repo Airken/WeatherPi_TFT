@@ -11,6 +11,16 @@ BUTTON_MARGIN = 5
 class LcdPanel(Panel):
     name = "lcd"
 
+    def visible(self) -> bool:
+        """
+        MONITOR.SHOW_PANEL: "auto" (default) = only while the Pi's HDMI is connected to the
+        monitor (DDC/CI needs the cable); "always" / "never". Unknown HDMI state counts as shown.
+        """
+        mode = str(self.app.config.get('MONITOR', {}).get('SHOW_PANEL', 'auto')).lower()
+        if mode in ('always', 'never'):
+            return mode == 'always'
+        return self.app.State.HDMI_CONNECTED is not False
+
     def _buttons(self):
         """(index, label, y_top, y_bottom) in reference coordinates; shared by drawing and hit-testing."""
         a = self.app

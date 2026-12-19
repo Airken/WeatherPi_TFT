@@ -28,6 +28,7 @@ import time as _time
 START_TIME = _time.time()  # for measuring time-to-first-frame
 
 import datetime
+import glob
 import json
 import locale
 import logging
@@ -352,6 +353,11 @@ class State:
 
     # Calendar State
     CALENDAR = None          # calendar_panel.CalendarPanel renderer (also used for holiday hints)
+
+    # Panel visibility
+    HDMI_CONNECTED = None    # last hdmi_connected() result (None = unknown)
+    LAST_VISIBLE = None      # tuple of visible panel indices
+    LAST_VISIBILITY_POLL = 0
 
     # Data freshness / backlight
     DATA_FILE_MTIME = None   # mtime of latest_weather.json (fallback if JSON has no fetched_ts)
@@ -1345,8 +1351,8 @@ class Update(object):
         """Draws the footer: page dots, IP address (small, centered); status icons are drawn separately."""
         dot_y, dot_spacing, start_x = z(STATUS_AXIS_Y + 6), z(14), z(18)
         r = z(3)
-        for i, p in enumerate(State.PANELS):
-            color = MAIN_FONT_COLOR if p is panel else INACTIVE_COLOR
+        for i, pi in enumerate(visible_panels()):
+            color = MAIN_FONT_COLOR if State.PANELS[pi] is panel else INACTIVE_COLOR
             cx = start_x + i * dot_spacing
             draw.ellipse([cx - r, dot_y - r, cx + r, dot_y + r], fill=color)
 
@@ -1430,6 +1436,8 @@ class Update(object):
         3. Hardware probing (ddcutil), the first fetch and the update/reload
            timers run in a background thread so the main loop starts right away.
         """
+        State.HDMI_CONNECTED = hdmi_connected()   # before the first frame: correct page dots
+        State.LAST_VISIBLE = tuple(visible_panels())
         Update.read_json(schedule=False)
         if State.JSON_DATA:
             logger.info('Startup: using cached weather data')
@@ -1744,6 +1752,61 @@ def current_panel():
     return State.PANELS[State.CURRENT_PANEL % len(State.PANELS)]
 
 
+# --- Dynamic panel visibility ----------------------------------------------
+HDMI_STATUS_GLOB = '/sys/class/drm/card*-HDMI-A-*/status'
+VISIBILITY_POLL_MS = 2000
+
+
+def hdmi_connected():
+    """
+    True/False from the kernel DRM connector status (HDMI hot-plug detect: an instant
+    sysfs read, unlike `ddcutil detect`); None if unknown (no DRM, e.g. on a desktop).
+    """
+    files = glob.glob(HDMI_STATUS_GLOB)
+    if not files:
+        return None
+    connected = False
+    for f in files:
+        try:
+            with open(f) as fh:
+                connected |= fh.read().strip() == 'connected'
+        except OSError:
+            pass
+    return connected
+
+
+def visible_panels():
+    """Indices of the rotation panels that are currently shown (e.g. LCD only with HDMI)."""
+    idx = [i for i, p in enumerate(State.PANELS) if p.visible()]
+    return idx or [State.PANEL_WEATHER]
+
+
+def step_panel(delta: int) -> None:
+    """Swipe: move ``delta`` steps through the *visible* panels."""
+    idx = visible_panels()
+    pos = idx.index(State.CURRENT_PANEL) if State.CURRENT_PANEL in idx else 0
+    switch_panel(idx[(pos + delta) % len(idx)])
+
+
+def refresh_panel_visibility(force: bool = False) -> bool:
+    """
+    Re-evaluates panel visibility (polled every VISIBILITY_POLL_MS). If it changed, leaves a
+    panel that disappeared and redraws (page dots). Returns True if anything changed.
+    """
+    State.HDMI_CONNECTED = hdmi_connected()
+    vis = tuple(visible_panels())
+    if vis == State.LAST_VISIBLE and not force:
+        return False
+    if State.LAST_VISIBLE is not None:
+        logger.info(f"Visible panels: {[State.PANELS[i].name for i in vis]} (HDMI: {State.HDMI_CONNECTED})")
+    State.LAST_VISIBLE = vis
+    if State.CURRENT_PANEL not in vis and not State.NIGHT_ACTIVE:
+        switch_panel(State.PANEL_WEATHER)
+    else:
+        Update.create_surface()
+    return True
+
+
 def switch_panel(index: int) -> None:
     """Makes rotation panel ``index`` visible (calls on_leave/on_enter) and re-renders."""
     index %= len(State.PANELS)
@@ -1837,6 +1900,9 @@ def loop() -> None:
     while running:
         update_night_mode()
         apply_backlight()
+        if pygame.time.get_ticks() - State.LAST_VISIBILITY_POLL >= VISIBILITY_POLL_MS:
+            State.LAST_VISIBILITY_POLL = pygame.time.get_ticks()
+            refresh_panel_visibility()
         panel = current_panel()
 
         # Idle timeout: return to the home panel (or let the panel reset itself).
@@ -1959,7 +2025,7 @@ def loop() -> None:
 
                 if abs(dx) > State.SWIPE_THRESHOLD and abs(dx) > abs(dy):
                     # Swipe right -> previous panel, swipe left -> next panel
-                    switch_panel(State.CURRENT_PANEL + (-1 if dx > 0 else 1))
+                    step_panel(-1 if dx > 0 else 1)
                 elif abs(dy) > State.SWIPE_THRESHOLD and abs(dy) > abs(dx):
                     if panel.on_vertical_swipe(1 if dy < 0 else -1):
                         Update.create_surface()

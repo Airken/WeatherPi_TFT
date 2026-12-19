@@ -57,5 +57,8 @@
   },
   "LAYOUT": {
     "CITY": "hero_below"
+  },
+  "MONITOR": {
+    "SHOW_PANEL": "auto"
   }
 }

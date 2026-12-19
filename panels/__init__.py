@@ -13,6 +13,7 @@ react to high-level events:
     on_idle()                    idle timeout while visible (if idle_return is False)
     needs_redraw()               polled every frame (e.g. date changed)
     available()                  False if the panel cannot render yet (e.g. no data)
+    visible()                    False to hide it from the swipe rotation and page dots
 
 Handlers return True when the panel should be re-rendered.
 
@@ -39,6 +40,10 @@ class Panel:
         raise NotImplementedError
 
     def available(self) -> bool:
+        return True
+
+    def visible(self) -> bool:
+        """Part of the swipe rotation right now (e.g. the LCD panel only with HDMI)."""
         return True
 
     def needs_redraw(self) -> bool:
