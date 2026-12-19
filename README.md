@@ -315,6 +315,10 @@ WeatherPiTFT now uses [Open-Meteo](https://open-meteo.com/), which is free for n
   * `"date"`: appended to a short date line (`DATE_FORMAT.DATE_SHORT`, default `"%a, %b %d"`)
   * `"small"`: own tiny line at the top, `"normal"`: own full-size line, `"hide"`: not shown
 * the 12h chart has no legend: min/max temperatures are labelled, sunrise/sunset are marked on the time axis when they fall within the next 12 hours
+* `"STALE_MINUTES": 30`: if the weather data is older than this (e.g. no network), the location line turns into a red "Updated 2h ago" warning (`"STALE_STYLE": "replace"`, default) or the age is appended to it (`"append"`); the night clock shows the age too
+
+#### backlight
+with PWM configured, the backlight uses `PWM_DEFAULT_DUTY` from sunrise until `DISPLAY.DIM_AFTER_SUNSET_MIN` (default 30) minutes after sunset, `PWM_DIMMED_DUTY` otherwise (06:00-20:00 fallback without weather data), and `NIGHT_MODE.BRIGHTNESS` during night mode. Changes are applied immediately, not only at the next weather update.
 
 #### night mode
 ```

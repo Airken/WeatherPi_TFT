@@ -146,3 +146,22 @@ def test_night_mode_enter_wake_and_leave(fresh):
     fresh.config['NIGHT_MODE']['ENABLED'] = False
     fresh.update_night_mode()
     assert not fresh.State.NIGHT_ACTIVE
+
+
+@pytest.mark.parametrize("style, expect", [("replace", "Updated 2h ago"), ("append", " · 2h ago")])
+def test_stale_indicator_on_weather_panel(fresh, monkeypatch, style, expect):
+    import time
+    fresh.State.JSON_DATA['fetched_ts'] = int(time.time() - 2 * 3600 - 60)
+    monkeypatch.setitem(fresh.config, 'LAYOUT', {'CITY': 'hero_below', 'STALE_STYLE': style})
+    texts = []
+    from PIL import ImageDraw
+    real_text = ImageDraw.ImageDraw.text
+
+    def spy(self, xy, text, *args, **kwargs):
+        texts.append(text)
+        return real_text(self, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", spy)
+    fresh.Update.create_surface()
+    assert expect in texts
+    assert ("Test City" in texts) == (style == "append")

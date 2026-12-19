@@ -353,6 +353,10 @@ class State:
     # Calendar State
     CALENDAR = None          # calendar_panel.CalendarPanel renderer (also used for holiday hints)
 
+    # Data freshness / backlight
+    DATA_FILE_MTIME = None   # mtime of latest_weather.json (fallback if JSON has no fetched_ts)
+    LAST_DUTY = None         # last backlight duty applied
+
     # Startup
     STARTUP_ON_CALENDAR = False  # showing the calendar until the first fetch arrives
     USER_INTERACTED = False
@@ -1164,6 +1168,7 @@ class Update(object):
         except Exception as e:
             logger.warning(f"Air quality fetch failed: {e}")
 
+        transformed['fetched_ts'] = int(time.time())  # for the "updated x ago" indicator
         return transformed
 
     @staticmethod
@@ -1240,8 +1245,6 @@ class Update(object):
     @staticmethod
     def update_json() -> None:
         """Timer-based background weather update."""
-        if State.PWM:
-            State.PWM.change_duty_cycle(get_brightness())
 
         thread = threading.Timer(config["TIMER"]["UPDATE"], Update.update_json)
         thread.start()
@@ -1270,8 +1273,10 @@ class Update(object):
         State.READING_EXPIRY = pygame.time.get_ticks() + 1500
 
         try:
-            with open(LOG_PATH + 'latest_weather.json', 'r') as f:
+            path = LOG_PATH + 'latest_weather.json'
+            with open(path, 'r') as f:
                 State.JSON_DATA = json.load(f)
+            State.DATA_FILE_MTIME = os.path.getmtime(path)  # fallback age for older JSON files
             State.REFRESH_ERROR = False
         except (IOError, json.JSONDecodeError, ValueError, KeyError) as read_ex:
             State.REFRESH_ERROR = True
@@ -1450,13 +1455,57 @@ class Update(object):
                 switch_panel(State.PANEL_WEATHER)
 
 
-def get_brightness():
-    current_time = time.time()
-    current_time = int(convert_timestamp(current_time, '%H'))
+def is_daylight(now: float = None) -> bool:
+    """
+    True between sunrise and sunset (+ DISPLAY.DIM_AFTER_SUNSET_MIN, default 30) from the
+    weather data; falls back to 06:00-20:00 when no sunrise/sunset data is available.
+    """
+    now = now or time.time()
+    try:
+        today = State.JSON_DATA['daily']['data'][0]
+        after = int(config['DISPLAY'].get('DIM_AFTER_SUNSET_MIN', 30)) * 60
+        return today['sunrise_ts'] <= now < today['sunset_ts'] + after
+    except (KeyError, IndexError, TypeError):
+        return 6 <= datetime.datetime.fromtimestamp(now).hour < 20
 
+
+def get_brightness(now: float = None):
+    """Backlight duty: night mode < dimmed (after dark) < default (daylight)."""
     if State.NIGHT_ACTIVE:
         return config.get('NIGHT_MODE', {}).get('BRIGHTNESS', 5)
-    return PWM_DIMMED_DUTY if current_time >= 20 or current_time <= 5 else PWM_DEFAULT_DUTY
+    return PWM_DEFAULT_DUTY if is_daylight(now) else PWM_DIMMED_DUTY
+
+
+def apply_backlight() -> None:
+    """Sets the backlight when the target duty changes (called every frame, cheap)."""
+    duty = get_brightness()
+    if duty != State.LAST_DUTY:
+        State.LAST_DUTY = duty
+        logger.info(f"Backlight duty -> {duty}")
+        set_backlight(duty)
+
+
+def data_age_seconds(now: float = None):
+    """Age of the weather data in seconds, or None if unknown."""
+    ts = State.JSON_DATA.get('fetched_ts') if State.JSON_DATA else None
+    ts = ts or State.DATA_FILE_MTIME
+    if not ts:
+        return None
+    return max(0, (now or time.time()) - ts)
+
+
+def stale_age_text(now: float = None):
+    """'45m ago' / '3h ago' / '2d ago' if the data is older than STALE_MINUTES (default 30), else None."""
+    age = data_age_seconds(now)
+    limit = int(config.get('LAYOUT', {}).get('STALE_MINUTES', 30)) * 60
+    if age is None or age < limit:
+        return None
+    minutes = int(age // 60)
+    if minutes < 60:
+        return f"{minutes}m ago"
+    if minutes < 48 * 60:
+        return f"{minutes // 60}h ago"
+    return f"{minutes // (24 * 60)}d ago"
 
 
 def convert_timestamp(timestamp, param_string):
@@ -1599,10 +1648,15 @@ def get_moon_image(size):
     image = Image.new("RGBA", (_size + 2, _size + 2))
     draw_moon = ImageDraw.Draw(image)
     radius = int(_size / 2)
-    lit = MAIN_FONT_COLOR if is_dark(BACKGROUND) else (255, 255, 255)
-    dark_side = blend(MAIN_FONT_COLOR, BACKGROUND, 0.75)
+    if is_dark(BACKGROUND):
+        lit, dark_side, outline_w = MAIN_FONT_COLOR, blend(MAIN_FONT_COLOR, BACKGROUND, 0.75), 12
+    else:
+        # Light themes: a white moon vanishes on the off-white background, so use a warm
+        # yellow lit side and a mid-gray shadow (no outline needed).
+        lit, dark_side, outline_w = (246, 200, 80), blend(MAIN_FONT_COLOR, BACKGROUND, 0.55), 0
 
-    draw_moon.ellipse([(1, 1), (_size, _size)], fill=lit, outline=dark_side, width=12)
+    draw_moon.ellipse([(1, 1), (_size, _size)], fill=lit, outline=dark_side if outline_w else None,
+                      width=outline_w)
     theta = moon_age / (LUNARDAYS / 2) * math.pi
     for _y in range(-radius, radius, 1):
         alpha = math.acos(_y / radius)
@@ -1750,7 +1804,7 @@ def update_night_mode() -> None:
         logger.info("Night mode off")
         State.NIGHT_PANEL.on_leave()
         State.PANELS[State.CURRENT_PANEL].on_enter()
-    set_backlight(get_brightness())
+    apply_backlight()
     Update.create_surface()
 
 
@@ -1782,6 +1836,7 @@ def loop() -> None:
 
     while running:
         update_night_mode()
+        apply_backlight()
         panel = current_panel()
 
         # Idle timeout: return to the home panel (or let the panel reset itself).

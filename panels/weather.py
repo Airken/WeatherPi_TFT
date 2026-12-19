@@ -50,6 +50,15 @@ class WeatherPanel(Panel):
         draw.ellipse([px - hole, cy - a.z(5) - hole, px + hole, cy - a.z(5) + hole], fill=a.BACKGROUND)
         return a.z(12)
 
+    def _draw_warning(self, draw, x, cy, color) -> float:
+        """Small warning triangle with its left edge at x, centered on cy. Returns its width."""
+        a = self.app
+        h, w = a.z(10), a.z(11)
+        draw.polygon([(x, cy + h / 2), (x + w, cy + h / 2), (x + w / 2, cy - h / 2)], fill=color)
+        draw.line([(x + w / 2, cy - a.z(2)), (x + w / 2, cy + a.z(1))], fill=a.BACKGROUND, width=max(1, a.z(1.5)))
+        draw.point((x + w / 2, cy + a.z(3)), fill=a.BACKGROUND)
+        return a.z(15)
+
     def _draw_hero_area(self, draw, img, curr: dict, temp_unit: str) -> None:
         """
         Weather icon + text block (centered as a group). The text block depends on
@@ -65,6 +74,11 @@ class WeatherPanel(Panel):
         desc_str = curr['weather']['description']
         city_str = curr.get('city_name', '')
         pin_w = a.z(12)
+        stale = a.stale_age_text()                      # e.g. "2h ago" when the data is old
+        stale_style = str(a.config.get('LAYOUT', {}).get('STALE_STYLE', 'replace'))
+        stale_str = None
+        if stale:
+            stale_str = f"Updated {stale}" if stale_style == 'replace' else f" · {stale}"
 
         # Lines: (kind, font, y_mid offset from HERO_Y) ; temp is placed by baseline/top offsets
         if mode == 'hero_above':
@@ -84,7 +98,11 @@ class WeatherPanel(Panel):
             return desc_str if kind == 'desc' else city_str
 
         def line_width(kind, font):
+            if kind == 'city' and stale_str and stale_style == 'replace':
+                return a.z(15) + draw.textlength(stale_str, font=font)
             w = draw.textlength(line_text(kind), font=font)
+            if kind == 'city' and stale_str:
+                w += draw.textlength(stale_str, font=font)
             return w + pin_w if kind.startswith('city') else w
 
         temp_w = draw.textlength(temp_val, font=a.TEMP_FONT)
@@ -103,10 +121,17 @@ class WeatherPanel(Panel):
             y = a.z(a.HERO_Y + mid)
             if kind == 'desc':
                 draw.text((tx, y), desc_str, font=font, fill=a.ACCENT_TEXT, anchor="lm")
+            elif kind == 'city' and stale_str and stale_style == 'replace':
+                # Old data: the location line becomes a warning
+                wx = tx + self._draw_warning(draw, tx, y, a.RED)
+                draw.text((wx, y), stale_str, font=font, fill=a.RED, anchor="lm")
             else:
                 color = a.MUTED_COLOR if kind == 'city_small' else a.ACCENT_TEXT
                 self._draw_pin(draw, tx, y, color)
                 draw.text((tx + pin_w, y), city_str, font=font, fill=color, anchor="lm")
+                if kind == 'city' and stale_str:
+                    sx = tx + pin_w + draw.textlength(city_str, font=font)
+                    draw.text((sx, y), stale_str, font=font, fill=a.RED, anchor="lm")
 
     def _draw_stat(self, draw, img, x, y, icon, value, color=None, unit=None, icon_fill=None, angle=None) -> float:
         """Draws one 'icon + value [unit]' cell centered on line y. Returns the value's right edge."""

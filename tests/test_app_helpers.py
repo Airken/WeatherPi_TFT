@@ -57,3 +57,69 @@ def test_fit_text_truncates(app):
     out = app.fit_text(draw, long, app.FONT_TINY, 100)
     assert out.endswith("…") and draw.textlength(out, font=app.FONT_TINY) <= 100
     assert app.fit_text(draw, "short", app.FONT_TINY, 100) == "short"
+
+
+# --- data freshness ----------------------------------------------------------
+def test_stale_age_text(fresh):
+    now = 1_800_000_000
+    fresh.State.JSON_DATA['fetched_ts'] = now - 10 * 60
+    assert fresh.stale_age_text(now) is None                      # < 30 min: fresh
+    for age_min, text in ((45, "45m ago"), (150, "2h ago"), (47 * 60, "47h ago"), (3 * 24 * 60, "3d ago")):
+        fresh.State.JSON_DATA['fetched_ts'] = now - age_min * 60
+        assert fresh.stale_age_text(now) == text
+
+
+def test_data_age_falls_back_to_file_mtime(fresh, monkeypatch):
+    fresh.State.JSON_DATA.pop('fetched_ts', None)
+    monkeypatch.setattr(fresh.State, "DATA_FILE_MTIME", 1000)
+    assert fresh.data_age_seconds(4600) == 3600
+    monkeypatch.setattr(fresh.State, "DATA_FILE_MTIME", None)
+    assert fresh.data_age_seconds(4600) is None and fresh.stale_age_text(4600) is None
+
+
+# --- backlight ---------------------------------------------------------------
+def test_backlight_follows_sunrise_and_sunset(fresh):
+    today = fresh.State.JSON_DATA['daily']['data'][0]
+    rise, sset = today['sunrise_ts'], today['sunset_ts']
+    day, dim = fresh.PWM_DEFAULT_DUTY, fresh.PWM_DIMMED_DUTY
+    assert fresh.get_brightness(rise - 60) == dim
+    assert fresh.get_brightness(rise + 60) == day
+    assert fresh.get_brightness(sset + 29 * 60) == day          # 30 min grace after sunset
+    assert fresh.get_brightness(sset + 31 * 60) == dim
+    fresh.State.NIGHT_ACTIVE = True
+    assert fresh.get_brightness(rise + 60) == 5                  # night mode wins
+
+
+def test_backlight_fallback_without_data(fresh):
+    import datetime as dt
+    fresh.State.JSON_DATA = {}
+    noon = dt.datetime(2026, 1, 1, 12).timestamp()
+    late = dt.datetime(2026, 1, 1, 21).timestamp()
+    assert fresh.get_brightness(noon) == fresh.PWM_DEFAULT_DUTY
+    assert fresh.get_brightness(late) == fresh.PWM_DIMMED_DUTY
+
+
+def test_apply_backlight_only_on_change(fresh, monkeypatch):
+    calls = []
+    monkeypatch.setattr(fresh, "set_backlight", calls.append)
+    monkeypatch.setattr(fresh.State, "LAST_DUTY", None)
+    fresh.apply_backlight(); fresh.apply_backlight()
+    assert len(calls) == 1
+    fresh.State.NIGHT_ACTIVE = True
+    fresh.apply_backlight()
+    assert calls[-1] == 5 and len(calls) == 2
+
+
+def _opaque_colors(img):
+    px = img.load()  # (getdata() is deprecated in newer Pillow)
+    return {px[x, y][:3] for x in range(img.width) for y in range(img.height) if px[x, y][3] > 200}
+
+
+def test_moon_icon_visible_on_light_theme(fresh):
+    fresh.load_theme("example.theme", force=True)
+    img, _ = fresh.get_moon_image(40)
+    # warm yellow lit side, clearly different from the off-white background
+    assert any(r > 200 and b < 150 for r, g, b in _opaque_colors(img))
+    fresh.load_theme("darcula.theme", force=True)
+    img, _ = fresh.get_moon_image(40)
+    assert not any(r > 200 and b < 150 for r, g, b in _opaque_colors(img))

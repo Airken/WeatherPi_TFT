@@ -55,6 +55,9 @@ class NightPanel(Panel):
             curr = a.State.JSON_DATA['current']['data'][0]
             unit = '°C' if a.METRIC else '°F'
             line = f"{int(round(curr['temp']))}{unit}  {curr['weather']['description']}"
+            stale = a.stale_age_text()
+            if stale:
+                line += f"  ({stale})"
             draw.text((cx, cy + a.z(110)), line, font=f["small"], fill=dim, anchor="mm")
         except (KeyError, IndexError, TypeError):
             pass
