@@ -74,6 +74,9 @@ def fresh(app):
     S.HOVERED_BUTTON = None
     S.PANELS[S.PANEL_CALENDAR].offset = 0
     S.OVERLAY = None
+    S.REDRAW_REQUESTED = False
+    S.SWITCH_REQUESTED = None
+    S.USER_INTERACTED = False
     S.HDMI_CONNECTED = None          # unknown -> LCD panel shown (as on a desktop)
     S.LAST_VISIBLE = None
     app.config['NIGHT_MODE'] = {"ENABLED": False}

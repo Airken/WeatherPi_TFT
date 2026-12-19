@@ -52,9 +52,10 @@ import pygame.gfxdraw
 # 'requests' is imported lazily in the background fetch (saves ~1.5s before the first frame on a Pi Zero)
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from calendar_panel import (CalendarPanel, blend, draw_mixed, fit_mixed, has_cjk, is_dark,  # noqa: F401
-                            mixed_length, season_colors, shift_month)  # noqa: F401 (shift_month: used by panels via app)
+from calendar_panel import (CalendarPanel, almanac, blend, draw_mixed, fit_mixed, has_cjk,  # noqa: F401
+                            is_dark, lunar_label, mixed_length, season_colors, shift_month)  # noqa: F401 (shift_month: used by panels via app)
 from panels.calendar import CalendarView
+from panels.day import DayPanel
 from panels.detail import DetailPanel
 from panels.lcd import LcdPanel
 from panels.night import NightPanel
@@ -338,7 +339,8 @@ class State:
     COMPOSITION_SURF = None
     WEATHER_SURF = None
     WEATHER_SURF_PANEL = None  # Panel object the current WEATHER_SURF was rendered for
-    RENDER_LOCK = threading.RLock()
+    REDRAW_REQUESTED = False   # set by background threads, handled by the main loop
+    SWITCH_REQUESTED = None    # panel index requested by a background thread
     DYNAMIC_SURF = None
     TIME_SURF = None
 
@@ -360,6 +362,7 @@ class State:
 
     # Sub-page overlay (e.g. 7-day detail on top of the weather panel)
     DETAIL_PANEL = None
+    DAY_PANEL = None
     OVERLAY = None
     OVERLAY_OPENED = 0
 
@@ -1320,16 +1323,19 @@ class Update(object):
     @staticmethod
     def create_surface() -> Image.Image:
         """
-        Main rendering method for all panels.
+        Main rendering method for all panels - rendering only ever happens on the main
+        thread. Timer/background threads (weather reload, startup fetch) only request a
+        redraw, which the main loop performs on its next frame. This avoids concurrent
+        renders and theme reloads racing with the clock layer.
 
-        Called from the main loop and from timer/background threads, so renders are
-        serialized, and the result is tagged with the panel it was rendered for
-        (State.WEATHER_SURF_PANEL). The compositor uses that tag, not CURRENT_PANEL,
-        to decide whether the clock layer belongs on top; otherwise a panel switch
-        during a slow render showed the clock over the calendar.
+        The result is tagged with the panel it was rendered for (State.WEATHER_SURF_PANEL);
+        the compositor uses that tag to decide whether the clock layer belongs on top.
         """
-        with State.RENDER_LOCK:
-            return Update._create_surface(current_panel())
+        if threading.current_thread() is not threading.main_thread():
+            State.REDRAW_REQUESTED = True
+            return State.WEATHER_SURF
+        State.REDRAW_REQUESTED = False
+        return Update._create_surface(current_panel())
 
     @staticmethod
     def _create_surface(panel) -> Image.Image:
@@ -1415,7 +1421,7 @@ class Update(object):
             if (State.JSON_DATA and not State.USER_INTERACTED
                     and State.CURRENT_PANEL == State.PANEL_CALENDAR):
                 logger.info('Startup: weather data ready, switching to weather panel')
-                switch_panel(State.PANEL_WEATHER)
+                State.SWITCH_REQUESTED = State.PANEL_WEATHER   # performed by the main loop
 
 
 def is_daylight(now: float = None) -> bool:
@@ -1912,6 +1918,14 @@ def loop() -> None:
         return (pos[0] - FIT_SCREEN[0], pos[1] - FIT_SCREEN[1])
 
     while running:
+        # Requests from background threads (they never render or switch panels themselves)
+        if State.SWITCH_REQUESTED is not None:
+            index, State.SWITCH_REQUESTED = State.SWITCH_REQUESTED, None
+            if not State.USER_INTERACTED:
+                switch_panel(index)
+        if State.REDRAW_REQUESTED:
+            Update.create_surface()
+
         update_night_mode()
         apply_backlight()
         if pygame.time.get_ticks() - State.LAST_VISIBILITY_POLL >= VISIBILITY_POLL_MS:
@@ -2039,7 +2053,11 @@ def loop() -> None:
 
                 if abs(dx) > State.SWIPE_THRESHOLD and abs(dx) > abs(dy):
                     # Swipe right -> previous panel, swipe left -> next panel
-                    step_panel(-1 if dx > 0 else 1)
+                    # (an overlay such as the day page may handle it itself, e.g. next day)
+                    if State.OVERLAY is not None and State.OVERLAY.on_horizontal_swipe(-1 if dx > 0 else 1):
+                        Update.create_surface()
+                    else:
+                        step_panel(-1 if dx > 0 else 1)
                 elif abs(dy) > State.SWIPE_THRESHOLD and abs(dy) > abs(dx):
                     if panel.on_vertical_swipe(1 if dy < 0 else -1):
                         Update.create_surface()
@@ -2074,6 +2092,7 @@ State.PANELS = [WeatherPanel(APP), LcdPanel(APP), CalendarView(APP)]
 State.MAX_PANELS = len(State.PANELS)
 State.NIGHT_PANEL = NightPanel(APP)
 State.DETAIL_PANEL = DetailPanel(APP)
+State.DAY_PANEL = DayPanel(APP)
 
 
 if __name__ == '__main__':

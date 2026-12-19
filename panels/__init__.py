@@ -66,5 +66,10 @@ class Panel:
     def on_vertical_swipe(self, direction: int) -> bool:
         return False
 
+    def on_horizontal_swipe(self, direction: int) -> bool:
+        """Only asked for overlays (sub-pages); return True if handled, else the swipe
+        closes the overlay and changes the panel. +1 = swipe left, -1 = swipe right."""
+        return False
+
     def on_idle(self) -> bool:
         return False

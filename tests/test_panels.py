@@ -325,3 +325,52 @@ def test_tomorrow_row(fresh, monkeypatch):
     tomorrow = fresh.State.JSON_DATA['daily']['data'][1]
     assert "Tomorrow" in texts
     assert f"{int(round(tomorrow['low_temp']))}°" in texts and f"{int(round(tomorrow['high_temp']))}°" in texts
+
+
+# --- day detail page (tap a calendar date) -------------------------------------
+def test_tap_calendar_date_opens_day_page(fresh):
+    import datetime
+    S = fresh.State
+    fresh.switch_panel(S.PANEL_CALENDAR)                    # renders -> fills CALENDAR.cells
+    cal = S.PANELS[S.PANEL_CALENDAR]
+    day = datetime.date.today().replace(day=15)
+    x0, y0, x1, y1 = S.CALENDAR.cells[day]
+    cal.on_tap(((x0 + x1) / 2, (y0 + y1) / 2))
+    assert S.OVERLAY is S.DAY_PANEL and S.DAY_PANEL.day == day
+    assert S.WEATHER_SURF_PANEL is S.DAY_PANEL
+
+
+def test_day_page_swipes_days_and_closes_on_that_month(fresh):
+    import datetime
+    S = fresh.State
+    fresh.switch_panel(S.PANEL_CALENDAR)
+    today = datetime.date.today()
+    last = today.replace(day=28)
+    S.DAY_PANEL.show(last)
+    for _ in range(10):                                     # into next month
+        assert S.DAY_PANEL.on_horizontal_swipe(1)
+    assert S.DAY_PANEL.day == last + datetime.timedelta(days=10)
+    S.DAY_PANEL.on_vertical_swipe(-1)                       # swipe down closes
+    assert S.OVERLAY is None
+    assert S.PANELS[S.PANEL_CALENDAR].offset == 1           # calendar shows the viewed month
+
+
+def test_tap_outside_dates_resets_month(fresh):
+    S = fresh.State
+    fresh.switch_panel(S.PANEL_CALENDAR)
+    cal = S.PANELS[S.PANEL_CALENDAR]
+    cal.offset = 2
+    assert cal.on_tap((160, 440)) and cal.offset == 0 and S.OVERLAY is None
+
+
+@pytest.mark.parametrize("theme", ["example.theme", "darcula.theme"])
+def test_day_page_renders(fresh, theme, monkeypatch):
+    import datetime
+    warnings = []
+    monkeypatch.setattr(fresh.logger, "warning", lambda msg, *a, **k: warnings.append(msg))
+    fresh.load_theme(theme)
+    fresh.State.CURRENT_PANEL = fresh.State.PANEL_CALENDAR
+    for day in (datetime.date.today(), datetime.date(2026, 12, 25), datetime.date(2030, 2, 3)):
+        fresh.State.DAY_PANEL.show(day)
+        assert fresh.State.WEATHER_SURF_PANEL is fresh.State.DAY_PANEL
+    assert not warnings

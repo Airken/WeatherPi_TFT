@@ -157,3 +157,20 @@ def test_render_with_lunar_and_language(language):
     img = Image.new("RGB", (320, 450))
     ctx = panel.render(img, 2026, 2, today=datetime.date(2026, 2, 17))
     assert ctx.holidays
+
+
+def test_almanac_traditional_and_covered_by_font():
+    pytest.importorskip("lunar_python")
+    ttlib = pytest.importorskip("fontTools.ttLib")
+    from calendar_panel import almanac
+    a = almanac(datetime.date(2026, 12, 25))
+    assert a["lunar"] == "十一月十七" and a["year"] == "丙午年" and a["zodiac"] == "馬"
+    assert "理髮" in a["yi"] and "開市" in a["ji"] and a["chong"] == "沖兔（丁卯）" and a["sha"] == "東"
+    cmap = ttlib.TTFont(FONTS + "DroidSansFallback-TW-subset.ttf").getBestCmap()
+    d, missing = datetime.date(2026, 1, 1), set()
+    while d.year == 2026:
+        info = almanac(d)
+        text = "".join(info["yi"] + info["ji"]) + info["chong"] + info["sha"] + info["year"] + info["zodiac"]
+        missing |= {c for c in text if ord(c) >= 0x2E80 and ord(c) not in cmap}
+        d += datetime.timedelta(days=1)
+    assert not missing, missing

@@ -66,7 +66,7 @@ def test_gestures_drive_panels(fresh, monkeypatch):
         ([down(250, 240), up(50, 240)], lambda: S.CURRENT_PANEL == 1),            # swipe left
         ([down(250, 240), up(50, 240)], lambda: S.CURRENT_PANEL == 2),            # swipe left
         ([down(160, 400), up(160, 200)], lambda: cal.offset == 1),                # swipe up
-        ([down(160, 300), up(160, 300)], lambda: cal.offset == 0),                # tap
+        ([down(160, 425), up(160, 425)], lambda: cal.offset == 0),                # tap (not on a date)
         ([down(160, 200), up(160, 400)], lambda: cal.offset == -1),               # swipe down
         ([down(50, 240), up(250, 240)], lambda: S.CURRENT_PANEL == 1 and cal.offset == 0),
         ([down(50, 240), up(250, 240)], lambda: S.CURRENT_PANEL == 0
@@ -97,3 +97,23 @@ def test_tap_opens_detail_and_swipe_down_closes(fresh, monkeypatch):
         ([down(160, 400), up(160, 200)], lambda: S.OVERLAY is S.DETAIL_PANEL),        # swipe up
         ([down(250, 240), up(50, 240)], lambda: S.OVERLAY is None and S.CURRENT_PANEL != 0),  # swipe left
     ])
+
+
+def test_background_threads_only_request_redraws(fresh):
+    import threading
+    S = fresh.State
+    before = S.WEATHER_SURF
+    t = threading.Thread(target=fresh.Update.create_surface)
+    t.start(); t.join()
+    assert S.REDRAW_REQUESTED and S.WEATHER_SURF is before       # nothing rendered off-thread
+    fresh.Update.create_surface()                                  # main thread
+    assert not S.REDRAW_REQUESTED and S.WEATHER_SURF is not before
+
+
+def test_main_loop_performs_requested_switch(fresh, monkeypatch):
+    app = fresh
+    S = app.State
+    S.CURRENT_PANEL = S.PANEL_CALENDAR
+    S.USER_INTERACTED = False
+    S.SWITCH_REQUESTED = S.PANEL_WEATHER
+    run_loop(app, monkeypatch, [([], lambda: S.CURRENT_PANEL == S.PANEL_WEATHER and S.SWITCH_REQUESTED is None)])

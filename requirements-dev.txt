@@ -1,9 +1,9 @@
-# Desktop / CI: everything needed to run the app headless and the tests.
-# (The Pi additionally needs luma.core, luma.lcd and rpi_hardware_pwm from requirements.txt.)
-pygame>=2.1
+# Desktop / CI: run the app headless and the tests (no Pi-only packages).
+# The Pi additionally needs luma.core and rpi_hardware_pwm from requirements.txt.
+pygame>=2.0
 requests>=2.23.0
 Pillow>=8.2.0
-holidays
+holidays>=0.40
+lunar_python>=1.3
 pytest
-lunar_python
-fonttools
+fonttools                   # tests check the bundled CJK subset font covers all needed characters

@@ -98,7 +98,21 @@ def fit_mixed(draw, text: str, latin, cjk, max_w) -> str:
 
 
 # lunar_python returns Simplified Chinese; convert what can appear in labels (Taiwan style)
-_S2T = str.maketrans("惊蛰谷满种处腊闰", "驚蟄穀滿種處臘閏")
+_S2T_PAIRS = {
+    # solar terms / months
+    "惊": "驚", "蛰": "蟄", "谷": "穀", "满": "滿", "种": "種", "处": "處", "腊": "臘", "闰": "閏",
+    # almanac (宜/忌, 沖煞, zodiac) vocabulary used by lunar_python
+    "东": "東", "丧": "喪", "习": "習", "产": "產", "亲": "親", "仓": "倉", "会": "會", "佣": "傭",
+    "养": "養", "动": "動", "医": "醫", "厕": "廁", "发": "髮", "启": "啟", "坏": "壞", "坟": "墳",
+    "墙": "牆", "学": "學", "宁": "寧", "寿": "壽", "帐": "帳", "庙": "廟", "开": "開", "归": "歸",
+    "扫": "掃", "挂": "掛", "斋": "齋", "断": "斷", "无": "無", "机": "機", "桥": "橋", "殓": "殮",
+    "涂": "塗", "渔": "漁", "猎": "獵", "猪": "豬", "盖": "蓋", "竖": "豎", "筑": "築", "纳": "納",
+    "绘": "繪", "络": "絡", "经": "經", "结": "結", "网": "網", "艺": "藝", "蚁": "蟻", "补": "補",
+    "订": "訂", "讼": "訟", "词": "詞", "诸": "諸", "谢": "謝", "财": "財", "货": "貨", "车": "車",
+    "进": "進", "针": "針", "钻": "鑽", "门": "門", "问": "問", "饰": "飾", "馀": "餘", "马": "馬",
+    "鸡": "雞", "龙": "龍", "岁": "歲", "冲": "沖", "煞": "煞",
+}
+_S2T = str.maketrans(_S2T_PAIRS)
 _MONTH_TW = {"冬": "十一", "臘": "十二"}
 
 
@@ -125,6 +139,51 @@ def lunar_label(d: datetime.date):
         month = _MONTH_TW.get(month.lstrip("閏"), month.lstrip("閏"))
         return ("閏" if leap else "") + month + "月", "month"
     return day, "day"
+
+
+def lunar_full(d: datetime.date):
+    """Full lunar date in Traditional Chinese, Taiwan style, e.g. '十一月十五' / '閏六月初一'."""
+    try:
+        from lunar_python import Solar
+    except ImportError:
+        return None
+    lunar = Solar.fromYmd(d.year, d.month, d.day).getLunar()
+    month = lunar.getMonthInChinese().translate(_S2T)
+    leap = month.startswith("閏")
+    month = _MONTH_TW.get(month.lstrip("閏"), month.lstrip("閏"))
+    return ("閏" if leap else "") + month + "月" + lunar.getDayInChinese()
+
+
+def _chong(desc: str) -> str:
+    """'(丁卯)兔' -> '沖兔（丁卯）'."""
+    if desc.startswith("(") and ")" in desc:
+        gz, animal = desc[1:desc.index(")")], desc[desc.index(")") + 1:]
+        return f"沖{animal}（{gz}）"
+    return "沖" + desc
+
+
+def almanac(d: datetime.date):
+    """
+    Farmer's almanac (農民曆) data for a date, Traditional Chinese, or None without lunar_python:
+      {'lunar': '十一月十七', 'year': '丙午年', 'zodiac': '馬', 'day_ganzhi': '癸酉',
+       'yi': [...], 'ji': [...], 'chong': '沖兔(丁卯)', 'sha': '東'}
+    """
+    try:
+        from lunar_python import Solar
+    except ImportError:
+        return None
+    lunar = Solar.fromYmd(d.year, d.month, d.day).getLunar()
+    t = lambda x: x.translate(_S2T)
+    return {
+        'lunar': lunar_full(d),
+        'year': t(lunar.getYearInGanZhi()) + "年",
+        'zodiac': t(lunar.getYearShengXiao()),
+        'day_ganzhi': t(lunar.getDayInGanZhi()),
+        'yi': [t(x) for x in lunar.getDayYi()],
+        'ji': [t(x) for x in lunar.getDayJi()],
+        'chong': _chong(t(lunar.getDayChongDesc())),
+        'sha': t(lunar.getDaySha()),
+    }
 
 
 def shift_month(year: int, month: int, offset: int) -> tuple:
@@ -270,6 +329,7 @@ class CalendarPanel:
         self.idle_return = bool(self.cfg.get("IDLE_RETURN", True))
         self.holidays = HolidayProvider(self.cfg)
         self.decorators = [self.draw_holiday_list]
+        self.cells = {}          # date -> (x0, y0, x1, y1) of the last render, for hit-testing
         self._fonts = None
 
     # ---- helpers ---------------------------------------------------------
@@ -396,7 +456,10 @@ class CalendarPanel:
     def render(self, img: Image.Image, year: int, month: int, today: datetime.date = None,
                theme_bg: tuple = None, theme_text: tuple = None,
                theme_muted: tuple = None) -> CalendarContext:
-        """Draws the calendar into ``img`` occupying (0, 0, width, height)."""
+        """
+        Draws the calendar into ``img`` occupying (0, 0, width, height).
+        ``self.cells`` maps each drawn date to its cell box (for tap hit-testing).
+        """
         today = today or datetime.date.today()
         draw = ImageDraw.Draw(img)
         f = self.fonts
@@ -465,6 +528,7 @@ class CalendarPanel:
         row_h = (grid_y1 - grid_y0) / len(weeks)
         month_holidays = {d: n for d, n in self.holidays.get(year).items() if d.month == month}
         r_today = min(row_h, col_w) * 0.42
+        self.cells = {}
         show_lunar = self.lunar and lunar_label(datetime.date(year, month, 1)) is not None
 
         for r, week in enumerate(weeks):
@@ -473,6 +537,7 @@ class CalendarPanel:
                     continue
                 cx = col_w * c + col_w / 2
                 cy = grid_y0 + r * row_h + row_h / 2
+                self.cells[d] = (cx - col_w / 2, cy - row_h / 2, cx + col_w / 2, cy + row_h / 2)
                 is_holiday = d in month_holidays
                 is_accent = d.weekday() >= 5 or is_holiday
                 color = accent_text if is_accent else text
