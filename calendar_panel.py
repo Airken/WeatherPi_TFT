@@ -116,6 +116,31 @@ _S2T = str.maketrans(_S2T_PAIRS)
 _MONTH_TW = {"冬": "十一", "臘": "十二"}
 
 
+_LUNAR_YEARS = {}
+
+
+def _lunar(d: datetime.date):
+    """
+    lunar_python's Lunar for a date. lunar_python caches only ONE LunarYear (~0.1s to
+    compute on a Pi Zero 2), and dates in January / early February need two (solar and
+    lunar year differ), so the cache thrashes and a month took 3+ s. Keep every year.
+    Raises ImportError if lunar_python is not installed.
+    """
+    from lunar_python import Solar, LunarYear
+    if not getattr(LunarYear, "_weatherpi_cached", False):
+        original = LunarYear.fromYear
+
+        def from_year(year):
+            if year not in _LUNAR_YEARS:
+                if len(_LUNAR_YEARS) >= 8:
+                    _LUNAR_YEARS.clear()
+                _LUNAR_YEARS[year] = original(year)
+            return _LUNAR_YEARS[year]
+        LunarYear.fromYear = staticmethod(from_year)
+        LunarYear._weatherpi_cached = True
+    return Solar.fromYmd(d.year, d.month, d.day).getLunar()
+
+
 def lunar_label(d: datetime.date):
     """
     (text, kind) for the lunar calendar line under a date, Taiwan style:
@@ -125,10 +150,9 @@ def lunar_label(d: datetime.date):
     Returns None if lunar_python is not installed.
     """
     try:
-        from lunar_python import Solar
+        lunar = _lunar(d)
     except ImportError:
         return None
-    lunar = Solar.fromYmd(d.year, d.month, d.day).getLunar()
     term = lunar.getJieQi()
     if term:
         return term.translate(_S2T), "term"
@@ -144,10 +168,9 @@ def lunar_label(d: datetime.date):
 def lunar_full(d: datetime.date):
     """Full lunar date in Traditional Chinese, Taiwan style, e.g. '十一月十五' / '閏六月初一'."""
     try:
-        from lunar_python import Solar
+        lunar = _lunar(d)
     except ImportError:
         return None
-    lunar = Solar.fromYmd(d.year, d.month, d.day).getLunar()
     month = lunar.getMonthInChinese().translate(_S2T)
     leap = month.startswith("閏")
     month = _MONTH_TW.get(month.lstrip("閏"), month.lstrip("閏"))
@@ -169,10 +192,9 @@ def almanac(d: datetime.date):
        'yi': [...], 'ji': [...], 'chong': '沖兔(丁卯)', 'sha': '東'}
     """
     try:
-        from lunar_python import Solar
+        lunar = _lunar(d)
     except ImportError:
         return None
-    lunar = Solar.fromYmd(d.year, d.month, d.day).getLunar()
     t = lambda x: x.translate(_S2T)
     return {
         'lunar': lunar_full(d),

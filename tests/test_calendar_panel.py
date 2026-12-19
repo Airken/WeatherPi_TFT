@@ -174,3 +174,19 @@ def test_almanac_traditional_and_covered_by_font():
         missing |= {c for c in text if ord(c) >= 0x2E80 and ord(c) not in cmap}
         d += datetime.timedelta(days=1)
     assert not missing, missing
+
+
+def test_lunar_years_are_cached_across_january():
+    """January needs two lunar years; lunar_python alone recomputes them for every day."""
+    pytest.importorskip("lunar_python")
+    from lunar_python import LunarYear
+    from calendar_panel import lunar_label
+    calls = []
+    real = LunarYear.compute
+    LunarYear.compute = lambda self: (calls.append(1), real(self))[1]
+    try:
+        for day in range(1, 32):
+            lunar_label(datetime.date(2031, 1, day))
+    finally:
+        LunarYear.compute = real
+    assert len(calls) <= 2
