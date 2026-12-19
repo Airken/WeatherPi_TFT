@@ -243,3 +243,15 @@ def test_page_dots_follow_visible_panels(fresh, hdmi, monkeypatch):
         drawn.clear()
         fresh.Update._draw_footer(ImageDraw.Draw(fresh.State.WEATHER_SURF), fresh.State.PANELS[0])
         assert len(drawn) == n
+
+
+def test_hdmi_detected_via_ddc_when_hotplug_is_missing(fresh, hdmi, monkeypatch):
+    hdmi("disconnected")                                   # monitor without HPD
+    monkeypatch.setattr(fresh, "ddc_edid_present", lambda d: True)
+    assert fresh.hdmi_connected() is True
+    monkeypatch.setattr(fresh, "ddc_edid_present", lambda d: False)
+    assert fresh.hdmi_connected() is False
+
+
+def test_ddc_probe_without_bus_is_false(fresh, tmp_path):
+    assert fresh.ddc_edid_present(str(tmp_path)) is False   # no 'ddc' link

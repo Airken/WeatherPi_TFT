@@ -28,6 +28,7 @@ import time as _time
 START_TIME = _time.time()  # for measuring time-to-first-frame
 
 import datetime
+import fcntl
 import glob
 import json
 import locale
@@ -1757,22 +1758,53 @@ HDMI_STATUS_GLOB = '/sys/class/drm/card*-HDMI-A-*/status'
 VISIBILITY_POLL_MS = 2000
 
 
+EDID_HEADER = bytes([0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00])
+I2C_SLAVE = 0x0703  # ioctl: set the I2C target address
+
+
+def ddc_edid_present(connector_dir: str) -> bool:
+    """
+    Reads the first 8 EDID bytes over the connector's DDC bus (I2C address 0x50, ~1 ms).
+    Some monitors (e.g. Dell U3223QE) never assert hot-plug detect towards the Pi, so the
+    kernel says "disconnected" although DDC/CI - and ddcutil - work fine.
+    """
+    ddc = os.path.join(connector_dir, 'ddc')
+    if not os.path.exists(ddc):
+        return False
+    dev = '/dev/' + os.path.basename(os.path.realpath(ddc))
+    try:
+        fd = os.open(dev, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        fcntl.ioctl(fd, I2C_SLAVE, 0x50)
+        os.write(fd, b'\x00')            # EDID offset 0
+        return os.read(fd, 8) == EDID_HEADER
+    except OSError:                       # NACK: nothing on the bus
+        return False
+    finally:
+        os.close(fd)
+
+
 def hdmi_connected():
     """
-    True/False from the kernel DRM connector status (HDMI hot-plug detect: an instant
-    sysfs read, unlike `ddcutil detect`); None if unknown (no DRM, e.g. on a desktop).
+    True if a monitor is on the Pi's HDMI: the kernel DRM hot-plug status says "connected",
+    or the monitor's EDID answers on the DDC bus. Both checks take ~1 ms (unlike
+    `ddcutil detect`). None if unknown (no DRM connector, e.g. on a desktop).
     """
     files = glob.glob(HDMI_STATUS_GLOB)
     if not files:
         return None
-    connected = False
     for f in files:
         try:
             with open(f) as fh:
-                connected |= fh.read().strip() == 'connected'
+                if fh.read().strip() == 'connected':
+                    return True
         except OSError:
             pass
-    return connected
+        if not State.SWITCHING_INPUT and ddc_edid_present(os.path.dirname(f)):
+            return True
+    return False
 
 
 def visible_panels():
