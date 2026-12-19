@@ -705,18 +705,26 @@ def quit_all():
 class LazyIcons(dict):
     """
     Icon registry that loads (and RGBA-converts) a PNG only on first use.
-    Loading all ~73 icons up front took ~7s on a Pi Zero 2 W; a screen needs ~15.
+
+    icons/ holds 256px icons (plenty for the 320x480 layout, ~0.25 MB each in memory);
+    icons/hires/ holds the 1000x1000 originals. The hires set is only used when the
+    largest on-screen icon (HERO_ICON_SIZE * ZOOM) needs more than 256px, i.e. on much
+    larger displays; hires images are then scaled down to what is needed.
     """
-
-    def __init__(self, image_path):
-        super().__init__()
-        self._path = image_path
-        self._files = {f.split('.')[0]: f for f in os.listdir(image_path) if f.split('.')[0]}
-        self._lock = threading.Lock()
-
-    # The bundled PNGs are 1000x1000 (4 MB each as RGBA); the largest on-screen size is
-    # ~86px, so keep a 256px master (~0.25 MB) - downscaling from it still looks sharp.
     MAX_SIZE = 256
+
+    def __init__(self, image_path, needed_px=None):
+        super().__init__()
+        needed = needed_px or int(max(HERO_ICON_SIZE, FORECAST_ICON_SIZE) * ZOOM)
+        hires = os.path.join(image_path, 'hires') + '/'
+        self.use_hires = needed > self.MAX_SIZE and os.path.isdir(hires)
+        self._path = hires if self.use_hires else image_path
+        self._limit = max(self.MAX_SIZE, needed) if self.use_hires else self.MAX_SIZE
+        self._files = {f.split('.')[0]: f for f in os.listdir(self._path)
+                       if f.lower().endswith('.png') and f.split('.')[0]}
+        self._lock = threading.Lock()
+        if self.use_hires:
+            logger.info(f"Using hires icons (largest icon {needed}px)")
 
     def __missing__(self, key):
         filename = self._files.get(key)
@@ -726,9 +734,8 @@ class LazyIcons(dict):
             if not dict.__contains__(self, key):
                 with Image.open(self._path + filename) as src:
                     im = src.convert("RGBA")
-                limit = int(self.MAX_SIZE * max(1.0, ZOOM))
-                if max(im.size) > limit:
-                    im.thumbnail((limit, limit), Image.LANCZOS)
+                if max(im.size) > self._limit:
+                    im.thumbnail((self._limit, self._limit), Image.LANCZOS)
                 dict.__setitem__(self, key, im)
         return dict.__getitem__(self, key)
 

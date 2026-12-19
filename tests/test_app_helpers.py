@@ -144,3 +144,12 @@ def test_missing_theme_font_falls_back_to_roboto(fresh):
 def test_lazy_icons_are_downscaled(app):
     icons = app.LazyIcons(app.ICON_PATH)
     assert max(icons["c01d"].size) <= app.LazyIcons.MAX_SIZE
+
+
+def test_lazy_icons_pick_resolution(app):
+    small = app.LazyIcons(app.ICON_PATH)                       # 320x480: 86px hero
+    assert not small.use_hires and max(small["c01d"].size) <= 256
+    big = app.LazyIcons(app.ICON_PATH, needed_px=400)          # e.g. a 4x larger display
+    assert big.use_hires
+    assert 256 < max(big["c01d"].size) <= 400
+    assert "hires" not in small and "hires" not in big         # directory is not an icon

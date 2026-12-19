@@ -371,6 +371,9 @@ Swipe **up/down** to change the month, **tap** to jump back to the current month
 * Preview without a display: `python3 calendar_panel.py 2026-02 preview.png`
 * Extend the bottom area by adding a decorator to `State.CALENDAR.decorators` — see `calendar_panel.py`.
 
+### icons
+`icons/` contains 256px weather/status icons, which is plenty for the 320x480 layout and keeps memory low on a Pi Zero (~0.25 MB per decoded icon instead of 4 MB). The original 1000x1000 icons are in `icons/hires/`; they are picked automatically when the display is so large that the biggest icon needs more than 256px.
+
 ### theme file and theme options
 set your theme file [darcula.theme, light.theme or example.theme] in `config.json`
 ```
