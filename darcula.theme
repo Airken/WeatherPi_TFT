@@ -25,7 +25,7 @@
     "BOLD": "Roboto-Bold.ttf",
     "MONO": "Roboto-Medium.ttf",
     "TEMP": "Roboto-Bold.ttf",
-    "DATE_SIZE": 15,
+    "DATE_SIZE": 17,
     "CLOCK_SIZE": 76,
     "SMALL_SIZE": 15,
     "STD_SIZE": 19,

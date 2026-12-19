@@ -125,7 +125,7 @@ def test_moon_icon_visible_on_light_theme(fresh):
     assert any(r > 200 and b < 150 for r, g, b in _opaque_colors(img))
     fresh.load_theme("darcula.theme", force=True)
     img, _ = fresh.get_moon_image(40)
-    assert not any(r > 200 and b < 150 for r, g, b in _opaque_colors(img))
+    assert any(r > 200 and b < 150 for r, g, b in _opaque_colors(img))     # yellow at night too
 
 
 def test_missing_theme_font_falls_back_to_roboto(fresh):

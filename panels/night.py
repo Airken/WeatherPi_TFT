@@ -45,6 +45,15 @@ class NightPanel(Panel):
 
         draw.rectangle([0, 0, a.SURFACE_WIDTH, a.SURFACE_HEIGHT], fill=NIGHT_BG)
         cx, cy = a.SURFACE_WIDTH / 2, a.SURFACE_HEIGHT * 0.42
+
+        if cfg.get('MOON', True):
+            # Big, dimmed moon phase above the clock
+            moon, name = a.get_moon_image(a.z(56))
+            r, g, b, al = moon.split()
+            al = al.point(lambda v: int(v * 0.55))
+            moon = a.Image.merge("RGBA", (r, g, b, al))
+            img.paste(moon, (int(cx - moon.width / 2), int(cy - a.z(130))), moon)
+            draw.text((cx, cy - a.z(64)), f"{name} · {a.moon_illumination()}%", font=f["small"], fill=dim, anchor="mm")
         now = time.time()
         draw.text((cx, cy), a.convert_timestamp(now, a.theme["DATE_FORMAT"]["TIME"]),
                   font=f["clock"], fill=text, anchor="mm")

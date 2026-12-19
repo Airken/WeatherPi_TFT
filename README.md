@@ -308,6 +308,7 @@ WeatherPiTFT now uses [Open-Meteo](https://open-meteo.com/), which is free for n
 * the 12h chart has no legend: min/max temperatures are labelled, sunrise/sunset are marked on the time axis when they fall within the next 12 hours
 * `"FORECAST": "tomorrow"` (default): the bottom of the weather page shows a large 12h chart plus one "Tomorrow" row; `"days"` shows the 4-day forecast under a smaller chart, `"none"` only the chart
 * tap or swipe up on the weather page to open the **7-day detail page** (7 days with a shared temperature scale + 24h chart); tap, swipe down or `"DETAIL_IDLE_SECONDS": 30` without interaction returns
+* `"MOON": "date_pct"` (default): moon phase icon + illumination (e.g. 78%) next to the date; `"date"`: small icon only
 * `"STALE_MINUTES": 30`: if the weather data is older than this (e.g. no network), the location line turns into a red "Updated 2h ago" warning (`"STALE_STYLE": "replace"`, default) or the age is appended to it (`"append"`); the night clock shows the age too
 
 #### backlight
@@ -335,6 +336,7 @@ with PWM configured, the backlight uses `PWM_DEFAULT_DUTY` from sunrise until `D
 * between `START` and `END` (may wrap midnight) the screen shows a dim big clock without status bar, and the PWM backlight (if configured) is set to `BRIGHTNESS`
 * any touch shows the normal UI for `WAKE_SECONDS`, then it returns to the night clock
 * optional `"COLOR": [r, g, b]` for the night clock text
+* `"MOON": true` (default) shows a dimmed moon phase with its name and illumination above the night clock
 
 #### air quality and UV
 the weather page shows the current US AQI (Open-Meteo air-quality API, no key needed) and today's max UV index, coloured by level (AQI: good / moderate / unhealthy for sensitive groups / unhealthy / very unhealthy / hazardous; UV: WHO low ... extreme)

@@ -963,7 +963,7 @@ MARGIN = 8
 TITLE_Y = 16          # city name (center line)
 CLOCK_Y = 64          # clock (center line)
 DATE_Y = 112          # date (center line)
-HOLIDAY_Y = 131       # upcoming holiday hint (center line)
+HOLIDAY_Y = 133       # upcoming holiday hint (center line)
 HERO_Y = 146          # top of the hero icon
 STATS_Y = 256         # first stats row (center line)
 STATS_ROW_H = 26
@@ -992,6 +992,15 @@ FORECAST_BLOCK_H = 22 + FORECAST_ICON_SIZE + 20   # day label + icon + min|max
 FORECAST_END_MAX = 452                            # footer text starts below this
 STATS_Y = HERO_Y + 107                            # first stats row (center line), ~14px under the hero text
 HOURLY_Y = STATS_Y + STATS_ROW_H + 18             # top of the chart area (temp labels sit at the top)
+
+# The header (clock, date, holiday hint), hero and stats grid move down a little while
+# the chart keeps its position: less empty space between the stats grid and the chart.
+TOP_SHIFT = 10
+CLOCK_Y += TOP_SHIFT // 2
+DATE_Y += TOP_SHIFT
+HOLIDAY_Y += TOP_SHIFT
+HERO_Y += TOP_SHIFT
+STATS_Y += TOP_SHIFT
 HOURLY_H_MAX = 72                                 # incl. the hour labels at the bottom
 FORECAST_Y = min(HOURLY_Y + HOURLY_H_MAX + 10, FORECAST_END_MAX - FORECAST_BLOCK_H)
 HOURLY_H = FORECAST_Y - 10 - HOURLY_Y
@@ -1541,8 +1550,16 @@ def draw_time_layer() -> bool:
     # Clock
     draw.text((cx, z(CLOCK_Y)), date_time_string, font=CLOCK_FONT, fill=MAIN_FONT_COLOR, anchor="mm")
 
-    # Date with a small moon-phase icon on its right (centered as a group)
-    moon_img, moon_name = get_moon_image(z(MOONICON_SIZE))
+    # Date with a moon-phase icon on its right (centered as a group).
+    # MOON "date_pct" (default): bigger icon + illumination %; "date": small icon only.
+    moon_size = 18 if MOON_STYLE == 'date_pct' else MOONICON_SIZE
+    moon_img, moon_name = get_moon_image(z(moon_size))
+    if MOON_STYLE == 'date_pct':
+        pct = f"{moon_illumination()}%"
+        tag = Image.new("RGBA", (moon_img.width + z(4) + int(DATE_FONT.getlength(pct)) + 1, max(moon_img.height, z(18))))
+        tag.paste(moon_img, (0, (tag.height - moon_img.height) // 2), moon_img)
+        ImageDraw.Draw(tag).text((moon_img.width + z(4), tag.height / 2), pct, font=DATE_FONT, fill=MUTED_COLOR, anchor="lm")
+        moon_img = tag
     moon_gap = z(8)
     max_text_w = SURFACE_WIDTH - z(16) - moon_gap - moon_img.width
     date_str = fit_text(draw, date_day_string, DATE_FONT, max_text_w)
@@ -1555,13 +1572,13 @@ def draw_time_layer() -> bool:
     hint = holiday_hint(datetime.date.today())
     if hint:
         # Chinese holiday names (CALENDAR.LANGUAGE zh_TW): mix Roboto and the CJK font per run
-        cjk = State.CALENDAR.cjk_font(theme["FONT"].get("TINY_SIZE", 12)) if has_cjk(hint) else FONT_TINY
-        hint = fit_mixed(draw, hint, FONT_TINY, cjk, SURFACE_WIDTH - z(40))
-        tw = mixed_length(draw, hint, FONT_TINY, cjk)
+        cjk = State.CALENDAR.cjk_font(theme["FONT"]["SMALL_SIZE"]) if has_cjk(hint) else FONT_SMALL
+        hint = fit_mixed(draw, hint, FONT_SMALL, cjk, SURFACE_WIDTH - z(40))
+        tw = mixed_length(draw, hint, FONT_SMALL, cjk)
         x0, r = cx - (tw + z(12)) / 2, z(3)
         y = z(HOLIDAY_Y)
         draw.ellipse([x0, y - r, x0 + 2 * r, y + r], fill=ACCENT_TEXT)
-        draw_mixed(draw, (x0 + z(12), y), hint, FONT_TINY, cjk, ACCENT_TEXT)
+        draw_mixed(draw, (x0 + z(12), y), hint, FONT_SMALL, cjk, ACCENT_TEXT)
 
     return True
 
@@ -1580,6 +1597,15 @@ MOON_PHASE = [
     ["Waning Crescent", 23.14794077932, 28.53058770576],
     ["",                28.53058770576, 29.53058770576],
 ]
+
+
+def moon_illumination(now: float = None) -> int:
+    """Illuminated fraction of the moon in percent (0 = new, 100 = full)."""
+    age = (((now or time.time()) - NEW_2000) % LUNARSECS) / LUNARSECS * LUNARDAYS
+    return int(round((1 - math.cos(2 * math.pi * age / LUNARDAYS)) / 2 * 100))
+
+
+MOON_STYLE = str(config.get('LAYOUT', {}).get('MOON', 'date_pct')).lower()  # date_pct | date
 
 
 def get_moon_image(size):
@@ -1604,12 +1630,10 @@ def get_moon_image(size):
     image = Image.new("RGBA", (_size + 2, _size + 2))
     draw_moon = ImageDraw.Draw(image)
     radius = int(_size / 2)
-    if is_dark(BACKGROUND):
-        lit, dark_side, outline_w = MAIN_FONT_COLOR, blend(MAIN_FONT_COLOR, BACKGROUND, 0.75), 12
-    else:
-        # Light themes: a white moon vanishes on the off-white background, so use a warm
-        # yellow lit side and a mid-gray shadow (no outline needed).
-        lit, dark_side, outline_w = (246, 200, 80), blend(MAIN_FONT_COLOR, BACKGROUND, 0.55), 0
+    # Warm yellow lit side on every theme (a white moon vanished on light backgrounds and
+    # looked dull on dark ones); the shadow side is a mid gray so the full disc stays visible.
+    lit, outline_w = (246, 200, 80), 0
+    dark_side = blend(MAIN_FONT_COLOR, BACKGROUND, 0.70 if is_dark(BACKGROUND) else 0.55)
 
     draw_moon.ellipse([(1, 1), (_size, _size)], fill=lit, outline=dark_side if outline_w else None,
                       width=outline_w)
