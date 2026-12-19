@@ -6,12 +6,12 @@
     "SUNRISE_SUNSET": "%H:%M"
   },
   "COLOR": {
-    "BACKGROUND": [220, 220, 216],
-    "MAIN_FONT": [60, 64, 67],
-    "MUTED": [108, 112, 116],
+    "BACKGROUND": [208, 205, 198],
+    "MAIN_FONT": [44, 46, 48],
+    "MUTED": [98, 100, 104],
     "BLACK": [0, 0, 0],
     "DARK_GRAY": [66, 66, 66],
-    "INACTIVE": [178, 178, 174],
+    "INACTIVE": [165, 163, 158],
     "WHITE": [255, 255, 255],
     "RED": [217, 48, 37],
     "GREEN": [30, 142, 62],
