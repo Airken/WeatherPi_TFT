@@ -324,7 +324,7 @@ class State:
     # Night mode
     NIGHT_ACTIVE = False
     NIGHT_WAKE_UNTIL = 0     # pygame ticks until which a touch keeps the normal UI awake
-    SWIPE_THRESHOLD = 50
+    SWIPE_THRESHOLD = 30   # px; resistive touch often reports shorter strokes than drawn
     SWITCHING_INPUT = False
     HOVERED_BUTTON = None
     LAST_INPUT_INDEX = None
@@ -461,6 +461,7 @@ class RawInputHandler(threading.Thread):
         self.abs_x = 0
         self.abs_y = 0
         self.is_down = False
+        self.pending_down = False   # press seen, waiting for its first coordinates
 
     def run(self):
         if not self.device_path or not os.path.exists(self.device_path):
@@ -483,20 +484,30 @@ class RawInputHandler(threading.Thread):
                         elif code == 1: # ABS_Y
                             self.abs_y = value
 
-                        if self.is_down:
-                            pos = self.scale_coords(self.abs_x, self.abs_y)
-                            pygame.event.post(pygame.event.Event(pygame.MOUSEMOTION, {'pos': pos, 'buttons': (1, 0, 0)}))
-
-                    # EV_KEY (1)
-                    if ev_type == 1:
-                        # BTN_LEFT (272) or BTN_TOUCH (330)
-                        if code in [272, 330]:
-                            self.is_down = (value == 1)
-                            pos = self.scale_coords(self.abs_x, self.abs_y)
-                            if value == 1: # Pressed
+                    # EV_KEY (1): BTN_LEFT (272) or BTN_TOUCH (330)
+                    elif ev_type == 1 and code in [272, 330]:
+                        if value == 1:
+                            # The touch controller reports the press *before* the new
+                            # coordinates; posting now would use the previous touch's last
+                            # position. Wait for the end of this report (EV_SYN).
+                            self.is_down, self.pending_down = True, True
+                        elif value == 0:
+                            self.is_down = False
+                            if self.pending_down:   # press + release in one report
+                                self.pending_down = False
+                                pos = self.scale_coords(self.abs_x, self.abs_y)
                                 pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONDOWN, {'pos': pos, 'button': 1}))
-                            elif value == 0: # Released
-                                pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONUP, {'pos': pos, 'button': 1}))
+                            pos = self.scale_coords(self.abs_x, self.abs_y)
+                            pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONUP, {'pos': pos, 'button': 1}))
+
+                    # EV_SYN (0): a complete report - coordinates are now current
+                    elif ev_type == 0 and code == 0 and self.is_down:
+                        pos = self.scale_coords(self.abs_x, self.abs_y)
+                        if self.pending_down:
+                            self.pending_down = False
+                            pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONDOWN, {'pos': pos, 'button': 1}))
+                        else:
+                            pygame.event.post(pygame.event.Event(pygame.MOUSEMOTION, {'pos': pos, 'buttons': (1, 0, 0)}))
         except Exception as e:
             logger.error(f"Raw input listener crashed: {e}")
 
@@ -2122,11 +2133,12 @@ def loop() -> None:
                 panel = current_panel()
 
                 if abs(dx) > State.SWIPE_THRESHOLD and abs(dx) > abs(dy):
-                    # Swipe right -> previous panel, swipe left -> next panel
-                    # (an overlay such as the day page may handle it itself, e.g. next day)
-                    if State.OVERLAY is not None and State.OVERLAY.on_horizontal_swipe(-1 if dx > 0 else 1):
-                        Update.create_surface()
+                    if State.OVERLAY is not None:
+                        # Sub-pages never switch panels; they may use the swipe (day page: next day)
+                        if State.OVERLAY.on_horizontal_swipe(-1 if dx > 0 else 1):
+                            Update.create_surface()
                     else:
+                        # Swipe right -> previous panel, swipe left -> next panel
                         step_panel(-1 if dx > 0 else 1)
                 elif abs(dy) > State.SWIPE_THRESHOLD and abs(dy) > abs(dx):
                     if panel.on_vertical_swipe(1 if dy < 0 else -1):

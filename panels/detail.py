@@ -1,7 +1,7 @@
 """7-day forecast + 24h chart: a sub-page of the weather panel.
 
-Opened from the weather panel with a tap or swipe up; a tap, swipe down or the idle
-timeout (DETAIL_IDLE_SECONDS, 30 s) returns. It is not part of the swipe rotation, so
+Opened from the weather panel with a tap or swipe up; a tap or the idle timeout
+(DETAIL_IDLE_SECONDS, 30 s) returns. Swipes are ignored on this sub-page. It is not part of the swipe rotation, so
 the page dots and the left/right order stay the same.
 """
 from __future__ import annotations
@@ -81,7 +81,3 @@ class DetailPanel(Panel):
         self.app.close_overlay()
         return False
 
-    def on_vertical_swipe(self, direction: int) -> bool:
-        if direction < 0:          # swipe down: back to the weather page
-            self.app.close_overlay()
-        return False

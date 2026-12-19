@@ -2,8 +2,8 @@
 
 Shows the date, lunar date, holiday / solar term, the weather forecast (if the day is
 within it) and the farmer's almanac (宜 / 忌 / 沖煞). Swipe left/right for the next /
-previous day; tap, swipe down or the idle timeout returns to the calendar (which then
-shows the month of the last viewed day).
+previous day; a tap or the idle timeout returns to the calendar (which then shows the
+month of the last viewed day). Swipes never switch panels here.
 
 Sections are drawn top to bottom by ``_sections`` so more information can be added later.
 """
@@ -169,10 +169,6 @@ class DayPanel(Panel):
         self._close()
         return False
 
-    def on_vertical_swipe(self, direction: int) -> bool:
-        if direction < 0:
-            self._close()
-        return False
 
     def on_horizontal_swipe(self, direction: int) -> bool:
         """direction +1 = swipe left (next day), -1 = swipe right (previous day)."""

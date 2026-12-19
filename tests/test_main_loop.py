@@ -87,15 +87,17 @@ def test_touch_during_night_only_wakes(fresh, monkeypatch):
     ])
 
 
-def test_tap_opens_detail_and_swipe_down_closes(fresh, monkeypatch):
+def test_sub_page_ignores_swipes_and_closes_on_tap(fresh, monkeypatch):
     app = fresh
     S = app.State
     run_loop(app, monkeypatch, [
         ([], lambda: S.OVERLAY is None),
         ([down(160, 300), up(160, 300)], lambda: S.OVERLAY is S.DETAIL_PANEL),        # tap weather
-        ([down(160, 200), up(160, 400)], lambda: S.OVERLAY is None),                  # swipe down
-        ([down(160, 400), up(160, 200)], lambda: S.OVERLAY is S.DETAIL_PANEL),        # swipe up
-        ([down(250, 240), up(50, 240)], lambda: S.OVERLAY is None and S.CURRENT_PANEL != 0),  # swipe left
+        ([down(160, 200), up(160, 400)], lambda: S.OVERLAY is S.DETAIL_PANEL),        # swipe down: stays
+        ([down(250, 240), up(50, 240)], lambda: S.OVERLAY is S.DETAIL_PANEL
+         and S.CURRENT_PANEL == 0),                                                   # swipe left: stays
+        ([down(160, 300), up(160, 300)], lambda: S.OVERLAY is None),                  # tap closes
+        ([down(160, 400), up(160, 200)], lambda: S.OVERLAY is S.DETAIL_PANEL),        # swipe up opens
     ])
 
 

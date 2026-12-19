@@ -264,9 +264,8 @@ def test_detail_opens_from_weather_and_closes(fresh):
     weather.on_tap((160, 240))
     assert S.OVERLAY is S.DETAIL_PANEL and fresh.current_panel() is S.DETAIL_PANEL
     assert S.WEATHER_SURF_PANEL is S.DETAIL_PANEL and not S.DETAIL_PANEL.shows_clock
-    S.DETAIL_PANEL.on_vertical_swipe(1)                   # swipe up inside: stays
-    assert S.OVERLAY is S.DETAIL_PANEL
-    S.DETAIL_PANEL.on_vertical_swipe(-1)                  # swipe down: back
+    assert not S.DETAIL_PANEL.on_vertical_swipe(-1) and S.OVERLAY is S.DETAIL_PANEL  # swipe: stays
+    S.DETAIL_PANEL.on_tap((160, 240))                     # a tap goes back
     assert S.OVERLAY is None and fresh.current_panel() is weather
     weather.on_vertical_swipe(1)                          # swipe up opens too
     assert S.OVERLAY is S.DETAIL_PANEL
@@ -350,7 +349,7 @@ def test_day_page_swipes_days_and_closes_on_that_month(fresh):
     for _ in range(10):                                     # into next month
         assert S.DAY_PANEL.on_horizontal_swipe(1)
     assert S.DAY_PANEL.day == last + datetime.timedelta(days=10)
-    S.DAY_PANEL.on_vertical_swipe(-1)                       # swipe down closes
+    S.DAY_PANEL.on_tap((160, 240))                          # a tap closes
     assert S.OVERLAY is None
     assert S.PANELS[S.PANEL_CALENDAR].offset == 1           # calendar shows the viewed month
 

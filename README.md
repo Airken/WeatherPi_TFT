@@ -307,7 +307,7 @@ WeatherPiTFT now uses [Open-Meteo](https://open-meteo.com/), which is free for n
   * `"small"`: own tiny line at the top, `"normal"`: own full-size line, `"hide"`: not shown
 * the 12h chart has no legend: min/max temperatures are labelled, sunrise/sunset are marked on the time axis when they fall within the next 12 hours
 * `"FORECAST": "tomorrow"` (default): the bottom of the weather page shows a large 12h chart plus one "Tomorrow" row; `"days"` shows the 4-day forecast under a smaller chart, `"none"` only the chart
-* tap or swipe up on the weather page to open the **7-day detail page** (7 days with a shared temperature scale + 24h chart); tap, swipe down or `"DETAIL_IDLE_SECONDS": 30` without interaction returns
+* tap or swipe up on the weather page to open the **7-day detail page** (7 days with a shared temperature scale + 24h chart); a tap (or `"DETAIL_IDLE_SECONDS": 30` without interaction) returns; swipes are ignored there
 * `"MOON": "date_pct"` (default): moon phase icon + illumination (e.g. 78%) next to the date; `"date"`: small icon only
 * `"STALE_MINUTES": 30`: if the weather data is older than this (e.g. no network), the location line turns into a red "Updated 2h ago" warning (`"STALE_STYLE": "replace"`, default) or the age is appended to it (`"append"`); the night clock shows the age too
 
@@ -369,7 +369,7 @@ Swipe **up/down** to change the month, **tap** to jump back to the current month
 * `UPCOMING_DAYS`: show the next holiday under the date on the weather page if it is within this many days (`0` disables).
 * `IDLE_RETURN`: return to the weather panel after 60s idle (`false` keeps the calendar and only resets the month).
 * Optional: `PALETTES` (12 × `[[accent RGB], [tint RGB]]`, the accent is shared by all panels), `FONT_BOLD`, `FONT_MEDIUM` (e.g. a CJK font for `"LANGUAGE": "zh_TW"`).
-* **tap a date** (or the month header for today) to open its full-page details: lunar date and year, holiday / solar term, the weather forecast (if within the next 7 days) and the farmer's almanac (宜 / 忌, 沖煞). Swipe left/right for the next/previous day; tap or swipe down to return (the calendar then shows that month)
+* **tap a date** (or the month header for today) to open its full-page details: lunar date and year, holiday / solar term, the weather forecast (if within the next 7 days) and the farmer's almanac (宜 / 忌, 沖煞). Swipe left/right for the next/previous day; tap to return (the calendar then shows that month)
 * `LUNAR` (default `true`): shows the lunar date under each day (Taiwan style: 初一 shows the month, e.g. 正月 / 十一月 / 閏六月) and the 24 solar terms (立春, 冬至, ...) in the accent colour. Needs `pip3 install lunar_python`; without it the calendar falls back to the plain layout
 * `"LANGUAGE": "zh_TW"` gives Chinese holiday names (行憲紀念日 ...) in the calendar and the weather page hint
 * Chinese text uses `fonts/DroidSansFallback-TW-subset.ttf` (Droid Sans Fallback, Apache 2.0, subset to the lunar, solar-term, almanac and Taiwan-holiday characters, ~60 KB). For custom `HOLIDAYS` names with other characters set `FONT_CJK` to a full CJK font, e.g. `/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf`
