@@ -35,7 +35,6 @@ import locale
 import logging
 import math
 import os
-import random
 import socket
 import struct
 import subprocess
@@ -53,7 +52,7 @@ import pygame.gfxdraw
 # 'requests' is imported lazily in the background fetch (saves ~1.5s before the first frame on a Pi Zero)
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from calendar_panel import CalendarPanel, blend, is_dark, season_colors, shift_month
+from calendar_panel import CalendarPanel, blend, is_dark, season_colors, shift_month  # noqa: F401 (shift_month: used by panels via app)
 from panels.calendar import CalendarView
 from panels.lcd import LcdPanel
 from panels.night import NightPanel
@@ -135,7 +134,7 @@ last_theme = None
 ICON_CACHE = {}
 BBOX_CACHE = {}
 BLACK = DARK_GRAY = WHITE = RED = GREEN = BLUE = YELLOW = ORANGE = VIOLET = None
-BACKGROUND = MAIN_FONT_COLOR = MUTED_COLOR = INACTIVE_COLOR = COLOR_LIST = None
+BACKGROUND = MAIN_FONT_COLOR = MUTED_COLOR = INACTIVE_COLOR = None
 ACCENT = ACCENT_TEXT = ACCENT_TINT = None
 ACCENT_MONTH = None
 TEMP_FONT = FONT_TINY = FONT_SMALL = FONT_SMALL_BOLD = FONT_STD = FONT_STD_BOLD = FONT_BIG = FONT_BIG_BOLD = FONT_HUGE_BOLD = DATE_FONT = CLOCK_FONT = None
@@ -155,9 +154,9 @@ def update_accent(force=False):
 
 def load_theme(theme_file, force=False):
     global theme, last_theme, BLACK, DARK_GRAY, WHITE, RED, GREEN, BLUE, YELLOW, ORANGE, VIOLET
-    global BACKGROUND, MAIN_FONT_COLOR, MUTED_COLOR, INACTIVE_COLOR, COLOR_LIST
+    global BACKGROUND, MAIN_FONT_COLOR, MUTED_COLOR, INACTIVE_COLOR
     global FONT_TINY, FONT_SMALL, FONT_SMALL_BOLD, FONT_STD, FONT_STD_BOLD, FONT_BIG, FONT_BIG_BOLD, FONT_HUGE_BOLD, DATE_FONT, CLOCK_FONT, TEMP_FONT
-    global DATE_SIZE, CLOCK_SIZE, TINY_SIZE, SMALL_SIZE, STD_SIZE, BIG_SIZE, HUGE_SIZE, ICON_CACHE
+    global DATE_SIZE, CLOCK_SIZE, TINY_SIZE, SMALL_SIZE, STD_SIZE, BIG_SIZE, HUGE_SIZE
 
     if theme_file == last_theme and not force:
         return
@@ -185,7 +184,6 @@ def load_theme(theme_file, force=False):
     MAIN_FONT_COLOR = tuple(col["MAIN_FONT"])
     MUTED_COLOR = tuple(col.get("MUTED", blend(MAIN_FONT_COLOR, BACKGROUND, 0.45)))
     INACTIVE_COLOR = tuple(col.get("INACTIVE", DARK_GRAY))
-    COLOR_LIST = [BLUE, (BLUE[0], 210, BLUE[2]), (BLUE[0], 100, 255)]
     update_accent(force=True)
 
     # --- Fonts ---
@@ -199,10 +197,17 @@ def load_theme(theme_file, force=False):
     HUGE_SIZE = int(BIG_SIZE * 2.2) # Reverted to 2.2 for Roboto proportionality
     temp_size = int(fnt["TEMP_SIZE"] * ZOOM) if "TEMP_SIZE" in fnt else HUGE_SIZE
 
+    def font_file(name, fallback):
+        """Theme font file, falling back to a bundled Roboto if it doesn't exist."""
+        if name and os.path.isfile(FONT_PATH + name):
+            return FONT_PATH + name
+        logger.warning(f"Font {name} not found, using {fallback}")
+        return FONT_PATH + fallback
+
     def get_font(name_key, font_size, bold=False):
         font_name = fnt["BOLD" if bold else "MEDIUM"]
         if name_key == "MONO": font_name = fnt.get("MONO", fnt["MEDIUM"])
-        return ImageFont.truetype(FONT_PATH + font_name, font_size)
+        return ImageFont.truetype(font_file(font_name, "Roboto-Bold.ttf" if bold else "Roboto-Medium.ttf"), font_size)
 
     FONT_TINY = get_font("MEDIUM", TINY_SIZE)
     FONT_SMALL = get_font("MEDIUM", SMALL_SIZE)
@@ -214,7 +219,7 @@ def load_theme(theme_file, force=False):
     FONT_HUGE_BOLD = get_font("BOLD", HUGE_SIZE, True)
     DATE_FONT = get_font("MEDIUM", DATE_SIZE)
     CLOCK_FONT = get_font("MONO", CLOCK_SIZE)
-    TEMP_FONT = ImageFont.truetype(FONT_PATH + fnt.get("TEMP", fnt["BOLD"]), temp_size)
+    TEMP_FONT = ImageFont.truetype(font_file(fnt.get("TEMP", fnt["BOLD"]), "Roboto-Bold.ttf"), temp_size)
 
 # Temporary setup for initial sizing (ZOOM, PORTRAIT_MODE depend on config but load_theme needs them)
 PORTRAIT_MODE = (int(config["DISPLAY"]["HEIGHT"]) > int(config["DISPLAY"]["WIDTH"]))
@@ -331,14 +336,11 @@ class State:
     RENDER_LOCK = threading.RLock()
     DYNAMIC_SURF = None
     TIME_SURF = None
-    MOUSE_SURF = None
 
     # Status Flags
     CONNECTION_ERROR = True
     REFRESH_ERROR = True
     PATH_ERROR = True
-    PRECIP_TYPE = 'NULL'
-    PRECIP_COLOR = (255, 255, 255) # Default WHITE
 
     # Timing / Expiries
     CONNECTION_EXPIRY = None
@@ -347,10 +349,6 @@ class State:
 
     # Weather State
     WEATHER_ICON = 'unknown'
-    PARTICLES = None
-    PARTICLE_LIST = []
-    ANIME_X = 0
-    ANIME_Y = 0
 
     # Calendar State
     CALENDAR = None          # calendar_panel.CalendarPanel renderer (also used for holiday hints)
@@ -656,16 +654,12 @@ else:
 
 BACKGROUND = tuple(theme["COLOR"]["BACKGROUND"])
 MAIN_FONT_COLOR = tuple(theme["COLOR"]["MAIN_FONT"])
-COLOR_LIST = [BLUE,
-              (BLUE[0], 210, BLUE[2]),
-              (BLUE[0], 100, 255)]
 
 # Buffers
 State.DISPLAY_SURF = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
 State.COMPOSITION_SURF = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
 State.DYNAMIC_SURF = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), (0, 0, 0, 0))
 State.TIME_SURF = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), (0, 0, 0, 0))
-State.MOUSE_SURF = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), (0, 0, 0, 0))
 State.WEATHER_SURF = Image.new("RGBA", (SURFACE_WIDTH, SURFACE_HEIGHT), BACKGROUND)
 
 clock = pygame.time.Clock()
@@ -748,61 +742,6 @@ def image_factory(image_path):
             # Pre-convert to RGBA to avoid runtime conversions
             result[image_id] = Image.open(image_path + img).convert("RGBA")
     return result
-
-
-class Particles(object):
-    def __init__(self):
-        self.size = int(25 * ZOOM)
-        self.count = 25
-        self.image = Image.new("RGBA", (self.size, self.size), (0, 0, 0, 0))
-        self.draw = ImageDraw.Draw(self.image)
-
-    def create_particle_list(self):
-
-        particle_list = []
-
-        for i in range(self.count):
-            x = random.randrange(0, self.size)
-            y = random.randrange(0, self.size)
-            w = int(1 * ZOOM)
-            h = random.randint(int(2 * ZOOM), int(3 * ZOOM))
-            speed = random.choice([1, 2, 3])
-            color = random.choice(COLOR_LIST)
-            direct = random.choice([0, 0, 1])
-            particle_list.append([x, y, w, h, speed, color, direct])
-        return particle_list
-
-    def move(self, img: Image.Image, particle_list: list) -> None:
-        # Clear the particle surface efficiently instead of re-allocating
-        self.image.paste((0,0,0,0), [0, 0, self.size, self.size])
-
-        if not State.PRECIP_TYPE == config['LOCALE']['PRECIP_STR']:
-            for i in range(len(particle_list)):
-                particle = particle_list[i]
-                x, y, w, h, speed, color, direct = particle
-
-                # Draw the snow flake
-                if State.PRECIP_TYPE == config['LOCALE']['RAIN_STR']:
-                    self.draw.rectangle([x, y, x + w, y + h], fill=color)
-                else:
-                    self.draw.rectangle([x, y, x + 2, y + 2], fill=State.PRECIP_COLOR)
-
-                # Move the snow flake down one pixel
-                particle_list[i][1] += speed if State.PRECIP_TYPE == config['LOCALE']['RAIN_STR'] else 1
-                if random.choice([True, False]):
-                    if State.PRECIP_TYPE == config['LOCALE']['SNOW_STR']:
-                        particle_list[i][0] += 1 if direct else 0
-
-                # If the snow flake has moved off the bottom of the screen
-                if particle_list[i][1] > self.size:
-                    # Reset it just above the top
-                    y -= self.size
-                    particle_list[i][1] = y
-                    # Give it a new x position
-                    x = random.randrange(0, self.size)
-                    particle_list[i][0] = x
-
-            img.paste(self.image, (int(State.ANIME_X * ZOOM), int(State.ANIME_Y * ZOOM)), self.image)
 
 
 class DrawString:
@@ -1039,16 +978,6 @@ HEADER_Y = 25         # LCD panel title
 HERO_ICON_SIZE = 86
 STATS_ICON_SIZE = 16
 MOONICON_SIZE = 14
-
-def align_right(size):
-    return SURFACE_WIDTH - size - 10
-
-def align_left(size):
-    return 10
-
-def centered(size):
-    return (SURFACE_WIDTH / 2) - (size / 2)
-
 
 def z(v):
     """Scales a 320x480 reference coordinate to the surface (ZOOM)."""
@@ -1307,37 +1236,6 @@ class Update(object):
             State.WEATHER_ICON = 'unknown'
 
         State.PATH_ERROR = (State.WEATHER_ICON == 'unknown')
-        Update.get_precip_type()
-
-    @staticmethod
-    def get_precip_type() -> None:
-        """Determines active or forecasted precipitation type for UI status display."""
-        if not State.JSON_DATA: return
-
-        try:
-            curr = State.JSON_DATA['current']['data'][0]
-            daily = State.JSON_DATA['daily']['data'][0]
-            current_precip = float(curr.get('precip', 0))
-            pop, daily_rain, daily_snow = int(daily['pop']), float(daily['precip']), float(daily['snow'])
-
-            if current_precip > 0:
-                is_rain = daily_rain >= daily_snow
-                State.PRECIP_TYPE = config['LOCALE']['RAIN_STR' if is_rain else 'SNOW_STR']
-                State.PRECIP_COLOR = BLUE if is_rain else WHITE
-                logger.info(f'Nowcasting active precip: {current_precip}mm')
-                Update.create_surface()
-                return
-
-            if pop == 0:
-                State.PRECIP_TYPE, State.PRECIP_COLOR = config['LOCALE']['PRECIP_STR'], GREEN
-            else:
-                is_rain = daily_rain >= daily_snow
-                State.PRECIP_TYPE = config['LOCALE']['RAIN_STR' if is_rain else 'SNOW_STR']
-                State.PRECIP_COLOR = BLUE if is_rain else WHITE
-        except (KeyError, IndexError, TypeError):
-            State.PRECIP_TYPE, State.PRECIP_COLOR = config['LOCALE']['PRECIP_STR'], GREEN
-
-        logger.info(f'update PRECIP_TYPE to: {State.PRECIP_TYPE}')
         Update.create_surface()
 
     @staticmethod
@@ -1682,14 +1580,6 @@ def get_moon_image(size):
     return image, moon_string
 
 
-def draw_wind_layer(img, angle, y):
-    # center the wind direction icon and circle on surface
-    DrawImage(img, images['circle'], y, size=30, fillcolor=WHITE).draw_middle_position_icon()
-    DrawImage(img, images['arrow'], y, size=30, fillcolor=RED, angle=-angle).draw_middle_position_icon()
-
-    logger.debug(f'wind direction: {angle}')
-
-
 def draw_statusbar() -> bool:
     current_state = (State.CONNECTION_EXPIRY is not None, State.READING_EXPIRY is not None, State.UPDATING_EXPIRY is not None)
 
@@ -1733,16 +1623,6 @@ def draw_fps() -> None:
 
 
 # ToDo: make this useful for touch events
-def draw_event(color=RED) -> None:
-
-    pos = pygame.mouse.get_pos()
-
-    size = 20
-    radius = int(size / 2)
-    new_pos = (int(pos[0] - FIT_SCREEN[0] - (radius * ZOOM)), int(pos[1] - FIT_SCREEN[1] - (radius * ZOOM)))
-    DrawImage(State.MOUSE_SURF, images['circle'], size=size, fillcolor=color).draw_absolut_position(new_pos)
-
-
 # --- Panels & night mode -----------------------------------------------------
 def current_panel():
     """The panel to render: the night panel while night mode is active, else the rotation panel."""
@@ -1972,10 +1852,6 @@ def loop() -> None:
                 draw_fps()
                 dynamic_changed = True
 
-            if ANIMATION and State.PARTICLES and shown is State.PANELS[State.PANEL_WEATHER]:
-                State.PARTICLES.move(State.DYNAMIC_SURF, State.PARTICLE_LIST)
-                dynamic_changed = True
-
             if dynamic_changed:
                 any_dirty = True
 
@@ -2039,7 +1915,6 @@ def loop() -> None:
                 swipe_start_time = pygame.time.get_ticks()
                 if State.NIGHT_ACTIVE or night_window_active():
                     wake_from_night()  # any touch wakes / keeps the normal UI awake
-                draw_event()
 
             elif event.type == pygame.MOUSEBUTTONUP:
                 last_interaction_time = pygame.time.get_ticks()
@@ -2104,15 +1979,7 @@ if __name__ == '__main__':
         sys.exit()
 
     try:
-
-        if ANIMATION and config['DISPLAY'].get('PRECIP_ANIMATION', False):
-            State.PARTICLES = Particles()
-            State.PARTICLE_LIST = State.PARTICLES.create_particle_list()
-
         images = LazyIcons(ICON_PATH)
-
         loop()
-
     except KeyboardInterrupt:
-
         quit_all()

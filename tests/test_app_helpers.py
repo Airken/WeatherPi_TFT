@@ -1,5 +1,6 @@
 """Helpers, layout constants and startup pieces of WeatherPiTFT.py."""
 import datetime
+import os
 
 
 def test_detect_env_is_sim_off_pi(app):
@@ -35,8 +36,8 @@ def test_layout_fits_above_footer(app):
 
 def test_lazy_icons_load_on_demand(app):
     icons = app.LazyIcons(app.ICON_PATH)
-    assert "humidity" in icons and len(dict.keys(icons)) == 0
-    assert icons["humidity"].mode == "RGBA"
+    assert "sunrise" in icons and len(dict.keys(icons)) == 0
+    assert icons["sunrise"].mode == "RGBA"
     assert icons.get("does-not-exist") is None
     assert len(dict.keys(icons)) == 1
 
@@ -123,3 +124,18 @@ def test_moon_icon_visible_on_light_theme(fresh):
     fresh.load_theme("darcula.theme", force=True)
     img, _ = fresh.get_moon_image(40)
     assert not any(r > 200 and b < 150 for r, g, b in _opaque_colors(img))
+
+
+def test_missing_theme_font_falls_back_to_roboto(fresh):
+    import json
+    theme = json.load(open(fresh.PATH + "example.theme"))
+    theme["FONT"].update(MEDIUM="Gone.ttf", BOLD="Gone-Bold.ttf", TEMP="Gone.ttf")
+    name = "_test_missing_font.theme"
+    with open(fresh.PATH + name, "w") as f:
+        json.dump(theme, f)
+    try:
+        fresh.load_theme(name, force=True)          # must not raise
+        assert fresh.FONT_STD_BOLD.getname()[0] == "Roboto"
+    finally:
+        os.remove(fresh.PATH + name)
+        fresh.load_theme("example.theme", force=True)

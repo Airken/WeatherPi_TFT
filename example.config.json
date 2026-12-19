@@ -14,8 +14,7 @@
     "SHOW_FPS": false,
     "SHOW_API_STATS": true,
     "MOUSE": false,
-    "GRID_SIZE": false,
-    "PRECIP_ANIMATION": false
+    "GRID_SIZE": false
   },
   "LATITUDE": 24.96,
   "LONGITUDE": 121.54,
@@ -27,9 +26,6 @@
   "NIGHT_THEME": "darcula.theme",
   "LOCALE": {
     "ISO": "en_GB",
-    "RAIN_STR": "Rain",
-    "SNOW_STR": "Snow",
-    "PRECIP_STR": "Precipitation",
     "METRIC": true
   },
   "THEME": "example.theme",

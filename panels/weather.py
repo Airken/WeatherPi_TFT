@@ -144,7 +144,7 @@ class WeatherPanel(Panel):
             draw.text((right + a.z(2), a.z(y + 2)), unit, font=a.FONT_TINY, fill=a.MUTED_COLOR, anchor="lm")
         return right
 
-    def _draw_stats_grid(self, draw: ImageDraw.Draw, img: Image.Image, curr: dict, daily: list, temp_unit: str) -> None:
+    def _draw_stats_grid(self, draw, img, curr: dict, daily: list, temp_unit: str) -> None:
         """Draws the 3x2 grid of weather statistics."""
         a = self.app
         c1, c2, c3 = 12, 118, 222
@@ -153,13 +153,10 @@ class WeatherPanel(Panel):
         # Row 1: Humidity | Rain probability (next 12h) | Air quality
         blue = lambda v: a.BLUE
         self._draw_level(draw, c1, y1, "Hum", curr.get('rh'), blue, suffix="%")
-        rain_right = self._draw_level(draw, c2, y1, "Rain", self._rain_chance(daily), blue, suffix="%")
+        self._draw_level(draw, c2, y1, "Rain", self._rain_chance(daily), blue, suffix="%")
         air = a.State.JSON_DATA.get('air', {})
         self._draw_level(draw, c3, y1, "AQI", air.get('aqi'), a.aqi_color)
 
-        # Optional precipitation particles next to the rain value
-        a.State.ANIME_X = int(rain_right / a.ZOOM + 6)
-        a.State.ANIME_Y = y1 - 12
 
         # Row 2: Wind | Feels like | UV index (today's max)
         speed_unit = 'km/h' if a.METRIC else 'mph'
@@ -273,7 +270,7 @@ class WeatherPanel(Panel):
             label = a.time.strftime('%H', a.time.localtime(points[i]['ts']))
             draw.text((x, bot + a.z(3)), label, font=a.FONT_TINY, fill=a.MUTED_COLOR, anchor="mt")
 
-    def _draw_forecast(self, draw: ImageDraw.Draw, img: Image.Image, daily: list) -> None:
+    def _draw_forecast(self, draw, img, daily: list) -> None:
         """Draws the multi-day weather forecast (tomorrow onwards)."""
         a = self.app
         df_forecast = a.theme["DATE_FORMAT"]["FORECAST_DAY"]

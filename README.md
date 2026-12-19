@@ -161,11 +161,7 @@ fbcon=map:10 fbcon=font:VGA8x8 logo.nologo
 
 just change `"FRAMEBUFFER": "/dev/fb1"` to `"FRAMEBUFFER": "/dev/fb0"` later in your [config file](#edit-the-configjson-file)
 
-you can also change `"FPS"` to `60` and `"AA"` to `true` for mx quality and frames per second. but 30 is more than enough.
-
-it's just needed for the particle simulation for precipitation types like rain and snow. 
-
-Everything from 15-30 fps should give you decent animations.
+you can also change `"AA"` to `true` for smoother image scaling (slower on a Pi Zero).
 
 ## install and configure WeatherPi_TFT
 
@@ -252,10 +248,8 @@ nano config.json
   },
 ``` 
 * as long as you configure a 3:4 ratio the dashboard will be scaled
-* `FPS` is used for pygame internal ticks - 30 fps is more than enough to render clock transitions and precipitation 
-animations smoothly
-* `AA` turns antialiasing on and off (leave it on a Pi Zero off, it is performance heavy on higher FPS)
-* `ANIMATION` enables the little particle simulation for precipitation, disable will show an image instead
+* `FPS` is the main loop rate when `ANIMATION` is `true`; with `"ANIMATION": false` the loop runs at 5 fps, which is enough for the clock and touch input and saves CPU
+* `AA` turns high-quality (LANCZOS) icon scaling on and off (leave it off on a Pi Zero)
 * set `FRAMEBUFFER` according to your display, some use fb0 (e.g. @pimoroni HyperPixel4) some fb1 (most ili9341 from @adafruit), 
 for local development or HDMI displays set it to `false`
 * set `PWM` to your GPIO pin if your display support pwm brightness (HyperPixel supports GPIO 19 for pwm brightness) - 
@@ -282,9 +276,6 @@ WeatherPiTFT now uses [Open-Meteo](https://open-meteo.com/), which is free for n
 ```
   "LOCALE": {
     "ISO": "en_GB",
-    "RAIN_STR": "Rain",
-    "SNOW_STR": "Snow",
-    "PRECIP_STR": "Precipitation",
     "METRIC": true
   },
 ```
@@ -389,7 +380,7 @@ set your theme file [darcula.theme, light.theme or example.theme] in `config.jso
     * change colors of status bar icons and the wind direction icon with the theme colors
         ```
         "RED" is used for errors in status bar icons and wind direction
-        "BLUE" is used for sync and update in status bar icons and rain precip icon
+        "BLUE" is used for sync and update in status bar icons, humidity, rain and the chart bars
         "GREEN" is used for everything fine in status bar icons
         ```
     * change every color of an image by adding a color `(r, g, b)` to the optional `fillcolor` parameter in the `DrawImage` class
@@ -400,7 +391,6 @@ set your theme file [darcula.theme, light.theme or example.theme] in `config.jso
     * or create your own theme with your fonts and add it to your config/theme`
 * all panels share a **seasonal accent colour** (Q1 blue, Q2 red, Q3 orange, Q4 green) for the city name, holiday hint and calendar; it is lightened automatically on dark themes
 * optional theme keys: `COLOR.MUTED` (secondary text), `COLOR.INACTIVE` (inactive page dots), `FONT.TINY_SIZE`, `FONT.TEMP_SIZE`
-* `DISPLAY.PRECIP_ANIMATION` (default `false`) re-enables the small rain/snow particle animation next to the rain probability
 
 ### setup the services
 
@@ -418,7 +408,7 @@ sudo systemctl restart weatherpi          # after updating the code
 ```
 
 the service restarts the app automatically if it crashes (`Restart=always`).
-(the old init.d scripts `WeatherPiTFT.sh` / `PiButtons.sh` are still in the repo.)
+(`PiButtons.py` / `PiButtons.sh` for the optional PiTFT hardware buttons are still init.d based.)
 
 ### run the tests
 
@@ -491,14 +481,14 @@ sudo reboot
 
 ### test the services
 
-* for the WeatherPiTFT Service
+* for the WeatherPiTFT service
 ```bash
-sudo service WeatherPiTFT start
-sudo service WeatherPiTFT stop
-sudo service WeatherPiTFT restart
-sudo service WeatherPiTFT status
+sudo systemctl start weatherpi
+sudo systemctl stop weatherpi
+sudo systemctl restart weatherpi
+systemctl status weatherpi
 ```
-* for the PiButtons Service
+* for the PiButtons service
 ```bash
 sudo service PiButtons start
 sudo service PiButtons stop
@@ -508,7 +498,7 @@ sudo service PiButtons status
 
 * if this is doing what it should you can run the service every time you boot your pi
 ```bash
-sudo update-rc.d WeatherPiTFT defaults
+sudo systemctl enable weatherpi
 sudo update-rc.d PiButtons defaults
 ```
 
