@@ -1,6 +1,6 @@
 """7-day forecast + 24h chart: a sub-page of the weather panel.
 
-Opened from the weather panel with a tap or swipe up; a tap or the idle timeout
+Opened from the weather panel with a tap (below the date); a tap or the idle timeout
 (DETAIL_IDLE_SECONDS, 30 s) returns. Swipes are ignored on this sub-page. It is not part of the swipe rotation, so
 the page dots and the left/right order stay the same.
 """

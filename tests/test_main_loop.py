@@ -113,7 +113,8 @@ def test_sub_page_ignores_swipes_and_closes_on_tap(fresh, monkeypatch):
         ([down(250, 240), up(50, 240)], lambda: S.OVERLAY is S.DETAIL_PANEL
          and S.CURRENT_PANEL == 0),                                                   # swipe left: stays
         ([down(160, 300), up(160, 300)], lambda: S.OVERLAY is None),                  # tap closes
-        ([down(160, 400), up(160, 200)], lambda: S.OVERLAY is S.DETAIL_PANEL),        # swipe up opens
+        ([down(160, 400), up(160, 200)], lambda: S.OVERLAY is None),                  # swipe up: nothing
+        ([down(160, 300), up(176, 278)], lambda: S.OVERLAY is S.DETAIL_PANEL),        # drifting tap opens
     ])
 
 

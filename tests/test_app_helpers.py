@@ -257,3 +257,13 @@ def test_air_quality_failure_keeps_previous_reading(fresh, monkeypatch):
     assert fresh.Update.fetch_hybrid_data()['air']['aqi'] == 42          # recent: kept
     fresh.State.JSON_DATA['air']['ts'] = int(time.time()) - fresh.AIR_KEEP_SECONDS - 1
     assert 'air' not in fresh.Update.fetch_hybrid_data()                 # too old: dropped
+
+
+def test_classify_gesture(app):
+    c = app.classify_gesture
+    assert c(0, 0, 200) == "tap"
+    assert c(22, -12, 200) == "tap"                 # resistive taps drift
+    assert c(-45, 10, 200) == "swipe_h" and c(5, -40, 300) == "swipe_v"
+    assert c(-33, 32, 1600) == "ignore"             # slow drift during a long press
+    assert c(5, 5, 1600) == "ignore"                # long press
+    assert c(-90, 10, 1600) == "swipe_h"            # a slow but long swipe still counts

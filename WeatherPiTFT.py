@@ -1167,6 +1167,26 @@ def wind_arrow_angle(cardinal):
 # A press longer than this is not a tap. Resistive touch needs a firm press, and the
 # ~5 FPS loop rounds durations up to 200ms steps, so 500ms dropped real taps.
 TAP_MAX_MS = 1000
+# A slow press that drifts is not a swipe: real swipes take < 0.5s on this panel, while a
+# long press on the resistive touch can creep 30-40px.
+SLOW_DRIFT_PX = 60
+
+
+def classify_gesture(dx: int, dy: int, duration: int) -> str:
+    """
+    "swipe_h" / "swipe_v" / "tap" / "ignore" for a touch that moved (dx, dy) in duration ms.
+    Anything shorter than a swipe is a tap (resistive taps drift up to ~25px).
+    """
+    dist = max(abs(dx), abs(dy))
+    if duration > TAP_MAX_MS and dist < SLOW_DRIFT_PX:
+        return "ignore"                                   # long press / slow drift
+    if abs(dx) > State.SWIPE_THRESHOLD and abs(dx) > abs(dy):
+        return "swipe_h"
+    if abs(dy) > State.SWIPE_THRESHOLD and abs(dy) >= abs(dx):
+        return "swipe_v"
+    return "tap" if dist <= State.SWIPE_THRESHOLD else "ignore"
+
+
 # Reuse the last air-quality reading when a fetch fails (instead of "--")
 AIR_KEEP_SECONDS = 2 * 3600
 
@@ -2016,7 +2036,6 @@ def loop() -> None:
     swipe_start_pos = None
     swipe_start_time = 0
     touch_woke = False       # this touch started in night mode: it only wakes the screen
-    DRAG_THRESHOLD = 20
     IDLE_TIMEOUT_MS = 60000
 
     last_interaction_time = pygame.time.get_ticks()
@@ -2162,7 +2181,8 @@ def loop() -> None:
                 dy = event.pos[1] - swipe_start_pos[1]
                 panel = current_panel()
 
-                if abs(dx) > State.SWIPE_THRESHOLD and abs(dx) > abs(dy):
+                kind = classify_gesture(dx, dy, duration)
+                if kind == "swipe_h":
                     if State.OVERLAY is not None:
                         # Sub-pages never switch panels; they may use the swipe (day page: next day)
                         if State.OVERLAY.on_horizontal_swipe(-1 if dx > 0 else 1):
@@ -2170,15 +2190,14 @@ def loop() -> None:
                     else:
                         # Swipe right -> previous panel, swipe left -> next panel
                         step_panel(-1 if dx > 0 else 1)
-                elif abs(dy) > State.SWIPE_THRESHOLD and abs(dy) > abs(dx):
+                elif kind == "swipe_v":
                     if panel.on_vertical_swipe(1 if dy < 0 else -1):
                         Update.create_surface()
-                elif dx * dx + dy * dy < DRAG_THRESHOLD * DRAG_THRESHOLD:  # clean tap
-                    if duration <= TAP_MAX_MS:
-                        if panel.on_tap(to_surface(event.pos)):
-                            Update.create_surface()
-                    else:
-                        logger.info(f"Click ignored (Long Press). Duration {duration}ms is > {TAP_MAX_MS}ms.")
+                elif kind == "tap":
+                    if panel.on_tap(to_surface(event.pos)):
+                        Update.create_surface()
+                else:
+                    logger.info(f"Touch ignored (long press / slow drift): {duration}ms, moved ({dx}, {dy})")
                 swipe_start_pos = None
 
             elif event.type == pygame.KEYDOWN:

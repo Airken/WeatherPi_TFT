@@ -267,9 +267,7 @@ def test_detail_opens_from_weather_and_closes(fresh):
     assert not S.DETAIL_PANEL.on_vertical_swipe(-1) and S.OVERLAY is S.DETAIL_PANEL  # swipe: stays
     S.DETAIL_PANEL.on_tap((160, 240))                     # a tap goes back
     assert S.OVERLAY is None and fresh.current_panel() is weather
-    weather.on_vertical_swipe(1)                          # swipe up opens too
-    assert S.OVERLAY is S.DETAIL_PANEL
-    S.DETAIL_PANEL.on_tap((10, 10))
+    weather.on_vertical_swipe(1)                          # swipe up: nothing (taps drift up)
     assert S.OVERLAY is None
 
 

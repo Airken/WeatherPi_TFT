@@ -25,11 +25,6 @@ class WeatherPanel(Panel):
             a.open_overlay(a.State.DETAIL_PANEL)               # 7-day detail sub-page
         return False
 
-    def on_vertical_swipe(self, direction: int) -> bool:
-        if direction > 0:                                    # swipe up
-            self.app.open_overlay(self.app.State.DETAIL_PANEL)
-        return False
-
     def render(self, img, draw) -> None:
         a = self.app
         try:
