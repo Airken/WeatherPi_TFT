@@ -4,5 +4,6 @@ requests>=2.23.0            # Open-Meteo, OpenWeatherMap, air quality
 Pillow>=8.2.0               # all drawing (anchors, rounded rectangles, font_variant)
 holidays>=0.40              # public holidays for the calendar (CALENDAR.COUNTRY / LANGUAGE)
 lunar_python>=1.3           # lunar dates, solar terms and almanac (宜/忌) on the calendar
+astral>=3.2                 # sunrise/sunset, twilight, moonrise/moonset (sun & moon panel)
 luma.core                   # framebuffer output on the Pi
 rpi_hardware_pwm            # backlight PWM on the Pi

@@ -342,7 +342,7 @@ with PWM configured, the backlight uses `PWM_DEFAULT_DUTY` from sunrise until `D
 the weather page shows the current US AQI (Open-Meteo air-quality API, no key needed) and today's max UV index, coloured by level (AQI: good / moderate / unhealthy for sensitive groups / unhealthy / very unhealthy / hazardous; UV: WHO low ... extreme)
 
 #### panels (for developers)
-every screen is a class in `panels/` (`weather.py`, `lcd.py`, `calendar.py`, `night.py`) derived from `panels.Panel`.
+every screen is a class in `panels/` (`weather.py`, `lcd.py`, `calendar.py`, `sky.py`, `night.py`, sub-pages `detail.py`, `day.py`) derived from `panels.Panel`.
 The main program handles display, compositing and gestures and calls the panel's `render()`, `on_tap()`, `on_vertical_swipe()`, `on_hover()`, `on_enter()/on_leave()`, `needs_redraw()`.
 To add a screen, create a new module with a `Panel` subclass and add it to `State.PANELS` at the end of `WeatherPiTFT.py` (list order = swipe order). See the docstring in `panels/__init__.py`.
 
@@ -375,6 +375,15 @@ Swipe **up/down** to change the month, **tap** to jump back to the current month
 * Chinese text uses `fonts/DroidSansFallback-TW-subset.ttf` (Droid Sans Fallback, Apache 2.0, subset to the lunar, solar-term, almanac and Taiwan-holiday characters, ~60 KB). For custom `HOLIDAYS` names with other characters set `FONT_CJK` to a full CJK font, e.g. `/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf`
 * Preview without a display: `python3 calendar_panel.py 2026-02 preview.png`
 * Extend the bottom area by adding a decorator to `State.CALENDAR.decorators` — see `calendar_panel.py`.
+
+#### sun & moon panel
+Swipe left from the calendar to show the sun and the moon (`panels/sky.py`, `astro.py`):
+* daylight arc with the sun's current position, day length and the change since yesterday, sunrise / noon / dusk / sunset
+* moon phase, illumination, moonrise / moonset
+* the next four moon phases (new, first quarter, full, last quarter; Meeus algorithm, accurate to minutes)
+* the next solar term and a day-length chart over the year (today in the middle)
+
+Sun and moon times need the `astral` package (`requirements.txt`); without it those parts show `--:--`.
 
 ### icons
 `icons/` contains 256px weather/status icons, which is plenty for the 320x480 layout and keeps memory low on a Pi Zero (~0.25 MB per decoded icon instead of 4 MB). The original 1000x1000 icons are in `icons/hires/`; they are picked automatically when the display is so large that the biggest icon needs more than 256px.

@@ -59,6 +59,7 @@ from panels.day import DayPanel
 from panels.detail import DetailPanel
 from panels.lcd import LcdPanel
 from panels.night import NightPanel
+from panels.sky import SkyPanel
 from panels.weather import WeatherPanel
 
 try:
@@ -318,8 +319,8 @@ class State:
     PANELS = []              # swipe rotation (panels/*.py), set at module end
     NIGHT_PANEL = None
     CURRENT_PANEL = 0        # index into PANELS
-    MAX_PANELS = 3
-    PANEL_WEATHER, PANEL_LCD, PANEL_CALENDAR = 0, 1, 2
+    MAX_PANELS = 4
+    PANEL_WEATHER, PANEL_LCD, PANEL_CALENDAR, PANEL_SKY = 0, 1, 2, 3
 
     # Night mode
     NIGHT_ACTIVE = False
@@ -1709,35 +1710,22 @@ def moon_illumination(now: float = None) -> int:
 MOON_STYLE = str(config.get('LAYOUT', {}).get('MOON', 'date_pct')).lower()  # date_pct | date
 
 
-def get_moon_image(size):
-    """Returns (RGBA image of the current moon phase, phase name). Cached."""
-    global LAST_MOON_AGE, LAST_MOON_IMG, LAST_MOON_THEME
+def moon_age_days(now: float = None) -> float:
+    """Days since the last new moon (mean lunation; good to about half a day)."""
+    return (((now or time.time()) - NEW_2000) % LUNARSECS) / LUNARSECS * LUNARDAYS
+
+
+def moon_disc(moon_age: float, size: int) -> Image.Image:
+    """RGBA disc of the moon phase for a given age in days."""
     _size = 400
-    # Calculate moon 'age' from: https://minkukel.com/en/various/calculating-moon-phase/
-    current_secs = (time.time() - NEW_2000) % LUNARSECS
-    moon_age = current_secs / LUNARSECS * LUNARDAYS
-
-    # Use lookup - New/Full/First-Last Quarter are allowed 1 day of the lunar cycle each
-    moon_string = ""
-    for name, lo, hi in MOON_PHASE:
-        if lo <= moon_age <= hi:
-            moon_string = name
-
-    cache_ok = (abs(moon_age - LAST_MOON_AGE) < 0.02 and LAST_MOON_THEME == (last_theme, size)
-                and LAST_MOON_IMG is not None)
-    if cache_ok:
-        return LAST_MOON_IMG, moon_string
-
     image = Image.new("RGBA", (_size + 2, _size + 2))
     draw_moon = ImageDraw.Draw(image)
     radius = int(_size / 2)
     # Warm yellow lit side on every theme (a white moon vanished on light backgrounds and
     # looked dull on dark ones); the shadow side is a mid gray so the full disc stays visible.
-    lit, outline_w = (246, 200, 80), 0
+    lit = (246, 200, 80)
     dark_side = blend(MAIN_FONT_COLOR, BACKGROUND, 0.70 if is_dark(BACKGROUND) else 0.55)
-
-    draw_moon.ellipse([(1, 1), (_size, _size)], fill=lit, outline=dark_side if outline_w else None,
-                      width=outline_w)
+    draw_moon.ellipse([(1, 1), (_size, _size)], fill=lit)
     theta = moon_age / (LUNARDAYS / 2) * math.pi
     for _y in range(-radius, radius, 1):
         alpha = math.acos(_y / radius)
@@ -1748,8 +1736,31 @@ def get_moon_image(size):
         else:
             start, end = (radius - length, radius + _y), (radius + x, radius + _y)
         draw_moon.line((start, end), fill=dark_side)
+    return image.resize((size, size), Image.LANCZOS)
 
-    image = image.resize((size, size), Image.LANCZOS)
+
+def moon_phase_name(moon_age: float) -> str:
+    # Lookup - New/Full/First-Last Quarter are allowed 1 day of the lunar cycle each
+    for name, lo, hi in MOON_PHASE:
+        if lo <= moon_age <= hi:
+            return name
+    return ""
+
+
+def get_moon_image(size):
+    """Returns (RGBA image of the current moon phase, phase name). Cached."""
+    global LAST_MOON_AGE, LAST_MOON_IMG, LAST_MOON_THEME
+    # Moon 'age' from: https://minkukel.com/en/various/calculating-moon-phase/
+    moon_age = moon_age_days()
+
+    moon_string = moon_phase_name(moon_age)
+
+    cache_ok = (abs(moon_age - LAST_MOON_AGE) < 0.02 and LAST_MOON_THEME == (last_theme, size)
+                and LAST_MOON_IMG is not None)
+    if cache_ok:
+        return LAST_MOON_IMG, moon_string
+
+    image = moon_disc(moon_age, size)
     LAST_MOON_AGE, LAST_MOON_IMG, LAST_MOON_THEME = moon_age, image, (last_theme, size)
     return image, moon_string
 
@@ -2184,7 +2195,7 @@ def loop() -> None:
 
 # Panels (see panels/__init__.py). Order = swipe order; index constants in State.
 APP = sys.modules[__name__]
-State.PANELS = [WeatherPanel(APP), LcdPanel(APP), CalendarView(APP)]
+State.PANELS = [WeatherPanel(APP), LcdPanel(APP), CalendarView(APP), SkyPanel(APP)]
 State.MAX_PANELS = len(State.PANELS)
 State.NIGHT_PANEL = NightPanel(APP)
 State.DETAIL_PANEL = DetailPanel(APP)
