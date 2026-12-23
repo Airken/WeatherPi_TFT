@@ -87,6 +87,22 @@ def test_touch_during_night_only_wakes(fresh, monkeypatch):
     ])
 
 
+def test_wake_tap_that_drifts_is_not_a_swipe(fresh, monkeypatch):
+    """Night mode ends while the finger is down; the release must not count as a swipe."""
+    import datetime
+    app = fresh
+    S = app.State
+    now = datetime.datetime.now()
+    app.config['NIGHT_MODE'] = {"ENABLED": True, "START": f"{now.hour:02d}:00",
+                                "END": f"{(now.hour + 1) % 24:02d}:59", "WAKE_SECONDS": 30}
+    run_loop(app, monkeypatch, [
+        ([], lambda: S.NIGHT_ACTIVE),
+        ([down(130, 90)], lambda: not S.NIGHT_ACTIVE),                            # woken while down
+        ([up(90, 120)], lambda: S.CURRENT_PANEL == 0 and S.OVERLAY is None),     # 40px drift: ignored
+        ([down(250, 240), up(50, 240)], lambda: S.CURRENT_PANEL != 0),           # next touch works
+    ])
+
+
 def test_sub_page_ignores_swipes_and_closes_on_tap(fresh, monkeypatch):
     app = fresh
     S = app.State

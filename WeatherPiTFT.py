@@ -2015,6 +2015,7 @@ def loop() -> None:
 
     swipe_start_pos = None
     swipe_start_time = 0
+    touch_woke = False       # this touch started in night mode: it only wakes the screen
     DRAG_THRESHOLD = 20
     IDLE_TIMEOUT_MS = 60000
 
@@ -2140,6 +2141,7 @@ def loop() -> None:
                 logger.info(f"Pygame received MOUSEBUTTONDOWN: button={event.button}, pos={event.pos}")
                 swipe_start_pos = event.pos
                 swipe_start_time = pygame.time.get_ticks()
+                touch_woke = State.NIGHT_ACTIVE
                 if State.NIGHT_ACTIVE or night_window_active():
                     wake_from_night()  # any touch wakes / keeps the normal UI awake
 
@@ -2148,8 +2150,11 @@ def loop() -> None:
                 logger.info(f"Pygame received MOUSEBUTTONUP: button={event.button}, pos={event.pos}")
                 if not swipe_start_pos:
                     continue
-                if State.NIGHT_ACTIVE:
-                    swipe_start_pos = None  # the touch only wakes the screen
+                if State.NIGHT_ACTIVE or touch_woke:
+                    # The touch only wakes the screen. Night mode already ends while the finger
+                    # is down, so without touch_woke a drifting wake tap became a swipe.
+                    swipe_start_pos = None
+                    touch_woke = False
                     continue
 
                 duration = pygame.time.get_ticks() - swipe_start_time
