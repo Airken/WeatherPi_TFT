@@ -18,7 +18,11 @@ class WeatherPanel(Panel):
         return bool(self.app.State.JSON_DATA)
 
     def on_tap(self, pos) -> bool:
-        self.app.open_overlay(self.app.State.DETAIL_PANEL)   # 7-day detail sub-page
+        a = self.app
+        if pos is not None and pos[1] < a.z(a.HOLIDAY_Y - 8):   # clock / date / moon
+            a.open_overlay(a.State.SKY_PANEL)                  # sun & moon sub-page
+        else:
+            a.open_overlay(a.State.DETAIL_PANEL)               # 7-day detail sub-page
         return False
 
     def on_vertical_swipe(self, direction: int) -> bool:

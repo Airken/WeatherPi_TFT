@@ -307,7 +307,7 @@ WeatherPiTFT now uses [Open-Meteo](https://open-meteo.com/), which is free for n
   * `"small"`: own tiny line at the top, `"normal"`: own full-size line, `"hide"`: not shown
 * the 12h chart has no legend: min/max temperatures are labelled, sunrise/sunset are marked on the time axis when they fall within the next 12 hours
 * `"FORECAST": "tomorrow"` (default): the bottom of the weather page shows a large 12h chart plus one "Tomorrow" row; `"days"` shows the 4-day forecast under a smaller chart, `"none"` only the chart
-* tap or swipe up on the weather page to open the **7-day detail page** (7 days with a shared temperature scale + 24h chart); a tap (or `"DETAIL_IDLE_SECONDS": 30` without interaction) returns; swipes are ignored there
+* tap (below the date) or swipe up on the weather page to open the **7-day detail page** (7 days with a shared temperature scale + 24h chart); a tap (or `"DETAIL_IDLE_SECONDS": 30` without interaction) returns; swipes are ignored there
 * `"MOON": "date_pct"` (default): moon phase icon + illumination (e.g. 78%) next to the date; `"date"`: small icon only
 * `"STALE_MINUTES": 30`: if the weather data is older than this (e.g. no network), the location line turns into a red "Updated 2h ago" warning (`"STALE_STYLE": "replace"`, default) or the age is appended to it (`"append"`); the night clock shows the age too
 
@@ -342,7 +342,7 @@ with PWM configured, the backlight uses `PWM_DEFAULT_DUTY` from sunrise until `D
 the weather page shows the current US AQI (Open-Meteo air-quality API, no key needed) and today's max UV index, coloured by level (AQI: good / moderate / unhealthy for sensitive groups / unhealthy / very unhealthy / hazardous; UV: WHO low ... extreme)
 
 #### panels (for developers)
-every screen is a class in `panels/` (`weather.py`, `lcd.py`, `calendar.py`, `sky.py`, `night.py`, sub-pages `detail.py`, `day.py`) derived from `panels.Panel`.
+every screen is a class in `panels/` (`weather.py`, `lcd.py`, `calendar.py`, `night.py`, sub-pages `detail.py`, `day.py`, `sky.py`) derived from `panels.Panel`.
 The main program handles display, compositing and gestures and calls the panel's `render()`, `on_tap()`, `on_vertical_swipe()`, `on_hover()`, `on_enter()/on_leave()`, `needs_redraw()`.
 To add a screen, create a new module with a `Panel` subclass and add it to `State.PANELS` at the end of `WeatherPiTFT.py` (list order = swipe order). See the docstring in `panels/__init__.py`.
 
@@ -376,8 +376,8 @@ Swipe **up/down** to change the month, **tap** to jump back to the current month
 * Preview without a display: `python3 calendar_panel.py 2026-02 preview.png`
 * Extend the bottom area by adding a decorator to `State.CALENDAR.decorators` — see `calendar_panel.py`.
 
-#### sun & moon panel
-Swipe left from the calendar to show the sun and the moon (`panels/sky.py`, `astro.py`):
+#### sun & moon page
+Tap the clock / date / moon at the top of the weather page to open the sun & moon sub-page (`panels/sky.py`, `astro.py`; a tap returns):
 * daylight arc with the sun's current position, day length and the change since yesterday, sunrise / noon / dusk / sunset
 * moon phase, illumination, moonrise / moonset
 * the next four moon phases (new, first quarter, full, last quarter; Meeus algorithm, accurate to minutes)

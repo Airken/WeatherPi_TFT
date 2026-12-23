@@ -195,15 +195,13 @@ def test_lcd_panel_hidden_without_hdmi(fresh, hdmi):
     S = fresh.State
     hdmi("disconnected")
     fresh.refresh_panel_visibility(force=True)
-    assert fresh.visible_panels() == [S.PANEL_WEATHER, S.PANEL_CALENDAR, S.PANEL_SKY]
+    assert fresh.visible_panels() == [S.PANEL_WEATHER, S.PANEL_CALENDAR]
     fresh.step_panel(1)
     assert S.CURRENT_PANEL == S.PANEL_CALENDAR          # skips the LCD panel
     fresh.step_panel(1)
-    assert S.CURRENT_PANEL == S.PANEL_SKY               # sun & moon after the calendar
-    fresh.step_panel(1)
     assert S.CURRENT_PANEL == S.PANEL_WEATHER
     fresh.step_panel(-1)
-    assert S.CURRENT_PANEL == S.PANEL_SKY
+    assert S.CURRENT_PANEL == S.PANEL_CALENDAR
 
 
 def test_unplugging_while_on_lcd_panel_goes_home(fresh, hdmi):
@@ -239,7 +237,7 @@ def test_page_dots_follow_visible_panels(fresh, hdmi, monkeypatch):
     real = ImageDraw.ImageDraw.ellipse
     monkeypatch.setattr(ImageDraw.ImageDraw, "ellipse",
                         lambda self, xy, *a, **k: (drawn.append(xy), real(self, xy, *a, **k)))
-    for state, n in (("connected", 4), ("disconnected", 3)):
+    for state, n in (("connected", 3), ("disconnected", 2)):
         hdmi(state)
         fresh.State.HDMI_CONNECTED = fresh.hdmi_connected()
         drawn.clear()
@@ -397,8 +395,8 @@ def test_sky_panel_renders(fresh, theme, monkeypatch):
     warnings = []
     monkeypatch.setattr(fresh.logger, "warning", lambda msg, *a, **k: warnings.append(msg))
     fresh.load_theme(theme)
-    fresh.switch_panel(fresh.State.PANEL_SKY)
-    sky = fresh.State.PANELS[fresh.State.PANEL_SKY]
+    sky = fresh.State.SKY_PANEL
+    fresh.open_overlay(sky)
     assert fresh.State.WEATHER_SURF_PANEL is sky and not warnings
     assert sky._data.get("sun") and len(sky._data["curve"]) > 100
     assert not sky.needs_redraw()
@@ -413,5 +411,19 @@ def test_sky_panel_without_astral(fresh, monkeypatch):
             raise ImportError(name)
         return real_import(name, *a, **k)
     monkeypatch.setattr(builtins, "__import__", no_astral)
-    fresh.switch_panel(fresh.State.PANEL_SKY)                 # still renders (no times)
-    assert fresh.State.WEATHER_SURF_PANEL is fresh.State.PANELS[fresh.State.PANEL_SKY]
+    fresh.open_overlay(fresh.State.SKY_PANEL)                 # still renders (no times)
+    assert fresh.State.WEATHER_SURF_PANEL is fresh.State.SKY_PANEL
+
+
+def test_tap_clock_opens_sky_elsewhere_detail(fresh):
+    S = fresh.State
+    weather = S.PANELS[S.PANEL_WEATHER]
+    weather.on_tap((160, fresh.z(fresh.CLOCK_Y)))             # clock
+    assert S.OVERLAY is S.SKY_PANEL
+    S.SKY_PANEL.on_tap((160, 240))                             # a tap returns
+    assert S.OVERLAY is None
+    weather.on_tap((280, fresh.z(fresh.DATE_Y)))               # date / moon
+    assert S.OVERLAY is S.SKY_PANEL
+    S.SKY_PANEL.on_tap(None)
+    weather.on_tap((160, 300))                                 # below: 7-day detail
+    assert S.OVERLAY is S.DETAIL_PANEL

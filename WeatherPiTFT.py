@@ -319,8 +319,8 @@ class State:
     PANELS = []              # swipe rotation (panels/*.py), set at module end
     NIGHT_PANEL = None
     CURRENT_PANEL = 0        # index into PANELS
-    MAX_PANELS = 4
-    PANEL_WEATHER, PANEL_LCD, PANEL_CALENDAR, PANEL_SKY = 0, 1, 2, 3
+    MAX_PANELS = 3
+    PANEL_WEATHER, PANEL_LCD, PANEL_CALENDAR = 0, 1, 2
 
     # Night mode
     NIGHT_ACTIVE = False
@@ -2195,11 +2195,12 @@ def loop() -> None:
 
 # Panels (see panels/__init__.py). Order = swipe order; index constants in State.
 APP = sys.modules[__name__]
-State.PANELS = [WeatherPanel(APP), LcdPanel(APP), CalendarView(APP), SkyPanel(APP)]
+State.PANELS = [WeatherPanel(APP), LcdPanel(APP), CalendarView(APP)]
 State.MAX_PANELS = len(State.PANELS)
 State.NIGHT_PANEL = NightPanel(APP)
 State.DETAIL_PANEL = DetailPanel(APP)
 State.DAY_PANEL = DayPanel(APP)
+State.SKY_PANEL = SkyPanel(APP)
 
 
 if __name__ == '__main__':

@@ -1,5 +1,8 @@
-"""Sun & Moon panel: daylight arc, moon phase and rise/set, next phases, next solar term
-and a yearly day-length chart. Swipe-rotation panel after the calendar.
+"""Sun & Moon sub-page of the weather panel: daylight arc, moon phase and rise/set, next
+phases, next solar term and a yearly day-length chart.
+
+Opened by tapping the clock / date / moon at the top of the weather panel; a tap or the
+idle timeout (DETAIL_IDLE_SECONDS) returns. Swipes are ignored here.
 
 Sun/moon rise and set times come from the optional ``astral`` package (sections that need
 it are skipped without it); moon phase dates use ``astro.moon_phases`` (Meeus).
@@ -188,6 +191,10 @@ class SkyPanel(Panel):
                 draw.line([(xx, y + ch), (xx, y + ch + z(3))], fill=mut)
                 if d.month in (1, 4, 7, 10):
                     draw.text((xx, y + ch + z(5)), d.strftime("%b"), font=a.FONT_SMALL, fill=mut, anchor="mt")
+
+    def on_tap(self, pos) -> bool:
+        self.app.close_overlay()
+        return False
 
     # --- refresh ---------------------------------------------------------
     @staticmethod
