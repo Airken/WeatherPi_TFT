@@ -232,3 +232,28 @@ def test_display_rotation_parsing(app, tmp_path):
     assert app.display_rotation([str(tmp_path / "missing.txt"), str(cfg)]) == 180
     cfg.write_text("dtoverlay=vc4-kms-v3d\n")
     assert app.display_rotation([str(cfg)]) is None
+
+
+def test_air_quality_failure_keeps_previous_reading(fresh, monkeypatch):
+    import sys
+    import time
+    import types
+
+    class Resp:
+        status_code = 200
+
+        def json(self):
+            return {}
+
+    def get(url, **kwargs):
+        if "air-quality" in url:
+            raise TimeoutError("read timed out")
+        return Resp()
+    monkeypatch.setitem(sys.modules, "requests", types.SimpleNamespace(get=get))
+    monkeypatch.setattr(fresh.Update, "transform_hybrid_data", staticmethod(lambda om, owm=None: {}))
+    fresh.config.pop('OPENWEATHERMAP_API_KEY', None)
+
+    fresh.State.JSON_DATA['air'] = {'aqi': 42, 'pm2_5': 9, 'ts': int(time.time()) - 600}
+    assert fresh.Update.fetch_hybrid_data()['air']['aqi'] == 42          # recent: kept
+    fresh.State.JSON_DATA['air']['ts'] = int(time.time()) - fresh.AIR_KEEP_SECONDS - 1
+    assert 'air' not in fresh.Update.fetch_hybrid_data()                 # too old: dropped

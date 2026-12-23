@@ -1163,6 +1163,12 @@ def wind_arrow_angle(cardinal):
         return None
     return -heading_to or None
 
+# A press longer than this is not a tap. Resistive touch needs a firm press, and the
+# ~5 FPS loop rounds durations up to 200ms steps, so 500ms dropped real taps.
+TAP_MAX_MS = 1000
+# Reuse the last air-quality reading when a fetch fails (instead of "--")
+AIR_KEEP_SECONDS = 2 * 3600
+
 # Calendar panel occupies the surface above the footer/status bar
 CALENDAR_HEIGHT = STATUS_AXIS_Y - 10
 State.CALENDAR = CalendarPanel(SURFACE_WIDTH, CALENDAR_HEIGHT, FONT_PATH,
@@ -1228,9 +1234,17 @@ class Update(object):
                 "current": "us_aqi,pm2_5", "timezone": "auto",
             }, timeout=10)
             aq = aq_res.json().get('current', {})
-            transformed['air'] = {'aqi': aq.get('us_aqi'), 'pm2_5': aq.get('pm2_5')}
+            if aq.get('us_aqi') is None:
+                raise ValueError("no us_aqi in response")
+            transformed['air'] = {'aqi': aq.get('us_aqi'), 'pm2_5': aq.get('pm2_5'), 'ts': int(time.time())}
         except Exception as e:
-            logger.warning(f"Air quality fetch failed: {e}")
+            # Keep the previous reading for a while instead of showing "--" until the next update
+            prev = (State.JSON_DATA or {}).get('air') or {}
+            if prev.get('aqi') is not None and time.time() - prev.get('ts', 0) < AIR_KEEP_SECONDS:
+                transformed['air'] = prev
+                logger.warning(f"Air quality fetch failed, keeping the previous value: {e}")
+            else:
+                logger.warning(f"Air quality fetch failed: {e}")
 
         transformed['fetched_ts'] = int(time.time())  # for the "updated x ago" indicator
         return transformed
@@ -2144,11 +2158,11 @@ def loop() -> None:
                     if panel.on_vertical_swipe(1 if dy < 0 else -1):
                         Update.create_surface()
                 elif dx * dx + dy * dy < DRAG_THRESHOLD * DRAG_THRESHOLD:  # clean tap
-                    if duration <= 500:
+                    if duration <= TAP_MAX_MS:
                         if panel.on_tap(to_surface(event.pos)):
                             Update.create_surface()
                     else:
-                        logger.info(f"Click ignored (Long Press). Duration {duration}ms is > 500ms.")
+                        logger.info(f"Click ignored (Long Press). Duration {duration}ms is > {TAP_MAX_MS}ms.")
                 swipe_start_pos = None
 
             elif event.type == pygame.KEYDOWN:
